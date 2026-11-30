@@ -1,0 +1,1 @@
+"""Booking Service — zapisy członków na zajęcia grupowe i lista rezerwowa."""
