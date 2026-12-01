@@ -1,18 +1,53 @@
+import os
+from contextlib import asynccontextmanager
 from datetime import datetime
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
+from app import db_models  # noqa: F401  rejestruje tabele w Base.metadata
+from app.cache import JsonCache, make_redis
+from app.database import Base, make_database
 from app.models import Booking, BookingCreate
-from app.store import BookingStore, Conflict, NotFound
+from app.repository import BookingRepository, Conflict, NotFound
 
 SERVICE_NAME = "booking-service"
 
 
-def create_app(now=None) -> FastAPI:
-    app = FastAPI(title="Booking Service", version="0.1.0")
-    # Każda instancja aplikacji ma własny magazyn w pamięci (LAB1)
-    app.state.store = BookingStore(now=now or (lambda: datetime.now().replace(microsecond=0)))
+def create_app(database_url=None, redis_client=None, now=None) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app):
+        engine, sessions = make_database(
+            database_url or os.getenv("DATABASE_URL", "sqlite:///./booking.db")
+        )
+        client = None
+        try:
+            client = redis_client if redis_client is not None else make_redis(
+                os.getenv("REDIS_URL", "redis://localhost:6379/0")
+            )
+            Base.metadata.create_all(engine)
+            repository = BookingRepository(
+                sessions, now=now or (lambda: datetime.now().replace(microsecond=0))
+            )
+            repository.seed()
+            app.state.engine = engine
+            app.state.redis = client
+            app.state.repository = repository
+            app.state.cache = JsonCache(
+                client,
+                prefix=os.getenv("CACHE_PREFIX", "lab2:fitness-club:booking-service"),
+                ttl=int(os.getenv("CACHE_TTL_SECONDS", "60")),
+                resource_name="booking",
+            )
+            yield
+        finally:
+            try:
+                if client is not None:
+                    client.close()
+            finally:
+                engine.dispose()
+
+    app = FastAPI(title="Booking Service", version="0.2.0", lifespan=lifespan)
 
     @app.exception_handler(NotFound)
     def not_found_handler(request: Request, exc: NotFound):
@@ -22,8 +57,8 @@ def create_app(now=None) -> FastAPI:
     def conflict_handler(request: Request, exc: Conflict):
         return JSONResponse(status_code=409, content={"detail": str(exc)})
 
-    def store(request: Request) -> BookingStore:
-        return request.app.state.store
+    def repo(request: Request) -> BookingRepository:
+        return request.app.state.repository
 
     @app.get("/health")
     def health() -> dict[str, str]:
@@ -31,27 +66,44 @@ def create_app(now=None) -> FastAPI:
 
     @app.get("/bookings", response_model=list[Booking])
     def list_bookings(request: Request, class_id: str | None = None, membership_id: str | None = None):
-        return store(request).list_bookings(class_id=class_id, membership_id=membership_id)
+        return repo(request).list_bookings(class_id=class_id, membership_id=membership_id)
 
     @app.get("/bookings/{booking_id}", response_model=Booking)
-    def get_booking(booking_id: str, request: Request):
-        return store(request).get_booking(booking_id)
+    def get_booking(booking_id: str, request: Request, response: Response):
+        cache = request.app.state.cache
+        cached, source = cache.get(booking_id)
+        if cached is not None:
+            response.headers["X-Cache"] = source
+            return cached
+
+        payload = repo(request).get_booking(booking_id).model_dump(mode="json")
+        if source != "BYPASS" and not cache.put(booking_id, payload):
+            source = "BYPASS"
+        response.headers["X-Cache"] = source
+        return payload
 
     @app.post("/bookings", response_model=Booking, status_code=201)
     def create_booking(payload: BookingCreate, request: Request):
-        return store(request).create_booking(payload)
+        return repo(request).create_booking(payload)
 
     @app.patch("/bookings/{booking_id}/cancel", response_model=Booking)
     def cancel_booking(booking_id: str, request: Request):
-        return store(request).cancel_booking(booking_id)
+        cancelled, promoted_id = repo(request).cancel_booking(booking_id)
+        # najpierw commit w bazie, potem unieważnienie obu zmienionych zapisów
+        request.app.state.cache.delete(booking_id)
+        if promoted_id is not None:
+            request.app.state.cache.delete(promoted_id)
+        return cancelled
 
     @app.patch("/bookings/{booking_id}/attend", response_model=Booking)
     def mark_attended(booking_id: str, request: Request):
-        return store(request).mark_attended(booking_id)
+        attended = repo(request).mark_attended(booking_id)
+        request.app.state.cache.delete(booking_id)
+        return attended
 
     @app.get("/classes/{class_id}/waitlist", response_model=list[Booking])
     def class_waitlist(class_id: str, request: Request):
-        return store(request).waitlist(class_id)
+        return repo(request).waitlist(class_id)
 
     return app
 
