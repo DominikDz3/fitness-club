@@ -5,19 +5,18 @@ from sqlalchemy.exc import IntegrityError
 
 from app.db_models import BookingRow
 from app.main import create_app
-from tests.conftest import CACHE_PREFIX, NOW, MemoryRedis
-
+from tests.conftest import CACHE_PREFIX, NOW, FakeEurekaClient, MemoryRedis
 
 def key(booking_id):
     return f"{CACHE_PREFIX}:booking:{booking_id}"
 
 
 def test_changes_survive_new_app_instance(db_url):
-    with TestClient(create_app(database_url=db_url, redis_client=MemoryRedis(), now=lambda: NOW)) as first:
+    with TestClient(create_app(database_url=db_url, redis_client=MemoryRedis(), now=lambda: NOW, eureka_client=FakeEurekaClient())) as first:
         assert first.post("/bookings", json={"class_id": "C-003", "membership_id": "M-001"}).status_code == 201
         assert first.patch("/bookings/B-001/cancel").status_code == 200
 
-    with TestClient(create_app(database_url=db_url, redis_client=MemoryRedis(), now=lambda: NOW)) as second:
+    with TestClient(create_app(database_url=db_url, redis_client=MemoryRedis(), now=lambda: NOW, eureka_client=FakeEurekaClient())) as second:
         r = second.get("/bookings/B-005")
         assert r.status_code == 200
         assert r.headers["X-Cache"] == "MISS"

@@ -68,7 +68,7 @@ class BookingRepository:
         with self.sessions() as db:
             return [Booking.model_validate(row) for row in self._waitlist_rows(db, class_id)]
 
-    def create_booking(self, payload: BookingCreate) -> Booking:
+    def create_booking(self, payload: BookingCreate, capacity: int) -> Booking:
         with self._unique_guard():
             with self.sessions.begin() as db:
                 duplicate = db.scalar(
@@ -81,7 +81,13 @@ class BookingRepository:
                 if duplicate is not None:
                     raise Conflict(DUPLICATE_ACTIVE)
 
-                status = "waitlisted" if self._waitlist_rows(db, payload.class_id) else "confirmed"
+                # Miejsce dostaje tylko ten, kto mieści się w limicie i nie omija kolejki.
+                confirmed = db.scalar(
+                    select(func.count()).select_from(BookingRow)
+                    .where(BookingRow.class_id == payload.class_id, BookingRow.status == "confirmed")
+                )
+                has_queue = bool(self._waitlist_rows(db, payload.class_id))
+                status = "confirmed" if confirmed < capacity and not has_queue else "waitlisted"
                 row = BookingRow(id=self._next_id(db), status=status, created_at=self.now(),
                                  **payload.model_dump())
                 db.add(row)

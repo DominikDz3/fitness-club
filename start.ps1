@@ -1,5 +1,5 @@
 # Uruchomienie calego projektu:
-#   Redis (Docker) + Eureka (Docker Compose z pakietu lab3-support) + Membership 8101, Trainer 8102, Class 8103:
+#   Redis (Docker) + Eureka (Docker Compose z pakietu lab3-support) + Membership 8101, Trainer 8102, Class 8103, Booking 8104:
 #   powershell -ExecutionPolicy Bypass -File .\start.ps1                   # dane zostaja z poprzedniego uruchomienia
 #   powershell -ExecutionPolicy Bypass -File .\start.ps1 -Fresh            # od czystych baz (dane startowe)
 #   ... -SupportDir C:\sciezka\lab3-support                                # jesli lab3-support nie lezy obok repo
@@ -13,7 +13,8 @@ $root = $PSScriptRoot
 $services = @(
     @{ Dir = 'membership-service'; Port = 8101; Name = 'MEMBERSHIP-SERVICE'; Db = 'app.db' },
     @{ Dir = 'trainer-service';    Port = 8102; Name = 'TRAINER-SERVICE';    Db = 'trainer.db' },
-    @{ Dir = 'class-service';      Port = 8103; Name = 'CLASS-SERVICE';      Db = 'class.db' }
+    @{ Dir = 'class-service';      Port = 8103; Name = 'CLASS-SERVICE';      Db = 'class.db' },
+    @{ Dir = 'booking-service';    Port = 8104; Name = 'BOOKING-SERVICE';    Db = 'booking.db' }
 )
 
 Write-Host '== Srodowiska Pythona (.venv)'
