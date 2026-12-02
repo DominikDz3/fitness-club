@@ -34,6 +34,7 @@ foreach ($s in $services) {
     }
 }
 
+$ErrorActionPreference = 'Continue'   # Docker pisze ostrzeżenia na stderr; PowerShell 5.1 traktowałby je jak błąd
 docker info *> $null
 if ($LASTEXITCODE -ne 0) { Write-Host 'Docker nie dziala. Uruchom Docker Desktop i odpal skrypt ponownie.'; exit 1 }
 
@@ -46,6 +47,7 @@ Write-Host '== Eureka'
 $compose = Join-Path $SupportDir 'compose.yaml'
 if (-not (Test-Path $compose)) { Write-Host "Nie ma $compose - rozpakuj lab3-support obok repo albo podaj -SupportDir."; exit 1 }
 docker compose -f $compose up --build -d eureka
+$ErrorActionPreference = 'Stop'
 $ready = $false
 for ($i = 0; $i -lt 90; $i++) {
     try { Invoke-WebRequest 'http://127.0.0.1:8761/eureka/apps' -UseBasicParsing -TimeoutSec 3 | Out-Null; $ready = $true; break }
