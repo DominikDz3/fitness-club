@@ -3,20 +3,23 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 
 from fastapi import FastAPI, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 from app import db_models  # noqa: F401  rejestruje tabele w Base.metadata
 from app.cache import JsonCache, make_redis
 from app.database import Base, make_database
+from app.eligibility import check_booking_allowed
+from app.eureka import create_eureka_client
 from app.models import Booking, BookingCreate
 from app.repository import BookingRepository, Conflict, NotFound
 
 SERVICE_NAME = "booking-service"
 
 
-def create_app(database_url=None, redis_client=None, now=None) -> FastAPI:
+def create_app(database_url=None, redis_client=None, now=None, eureka_client=None) -> FastAPI:
     @asynccontextmanager
-    async def lifespan(app):
+    async def storage_lifespan(app):
         engine, sessions = make_database(
             database_url or os.getenv("DATABASE_URL", "sqlite:///./booking.db")
         )
@@ -47,7 +50,21 @@ def create_app(database_url=None, redis_client=None, now=None) -> FastAPI:
             finally:
                 engine.dispose()
 
-    app = FastAPI(title="Booking Service", version="0.2.0", lifespan=lifespan)
+    eureka = eureka_client if eureka_client is not None else create_eureka_client("BOOKING-SERVICE", 8104)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        # baza i Redis -> rejestracja w Eurece -> obsługa żądań -> wyrejestrowanie -> zamknięcie bazy i Redis.
+        async with storage_lifespan(app):
+            app.state.eureka_client = eureka
+            await eureka.start()
+            try:
+                yield
+            finally:
+                await eureka.stop()
+
+
+    app = FastAPI(title="Booking Service", version="0.3.0", lifespan=lifespan)
 
     @app.exception_handler(NotFound)
     def not_found_handler(request: Request, exc: NotFound):
@@ -83,8 +100,9 @@ def create_app(database_url=None, redis_client=None, now=None) -> FastAPI:
         return payload
 
     @app.post("/bookings", response_model=Booking, status_code=201)
-    def create_booking(payload: BookingCreate, request: Request):
-        return repo(request).create_booking(payload)
+    async def create_booking(payload: BookingCreate, request: Request):
+        group_class = await check_booking_allowed(request.app.state.eureka_client, payload)
+        return await run_in_threadpool(repo(request).create_booking, payload, group_class.capacity)
 
     @app.patch("/bookings/{booking_id}/cancel", response_model=Booking)
     def cancel_booking(booking_id: str, request: Request):

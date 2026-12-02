@@ -1,6 +1,6 @@
-# Booking Service — LAB1 i LAB2
+# Booking Service — LAB1, LAB2 i LAB3
 
-Czwarta usługa w systemie zarządzania klubem fitness. Obsługuje zapisy członków na zajęcia grupowe, rezygnacje, potwierdzanie obecności i listę rezerwową. Dane są zapisywane w SQLite, a odczyt pojedynczego zapisu korzysta z cache Redis.
+Czwarta usługa w systemie zarządzania klubem fitness. Obsługuje zapisy członków na zajęcia grupowe, rezygnacje, potwierdzanie obecności i listę rezerwową. Dane są zapisywane w SQLite, a odczyt pojedynczego zapisu korzysta z cache Redis. Od LAB3 usługa rejestruje się w Eurece jako `BOOKING-SERVICE` i przy zapisie sprawdza zajęcia w Class Service oraz karnet w Membership Service (sekcja „Etap LAB3” na końcu pliku oraz główny [README](../README.md)).
 
 ## Uruchomienie i testy
 
@@ -50,7 +50,7 @@ Członek klubu (zapisuje się na zajęcia i rezygnuje), recepcja (zapisuje czło
 ### 1.6. Granice i właściciele danych
 Zapisy zapisuje wyłącznie Booking Service (zmiany zleca członek i recepcja, obecność potwierdza recepcja). Zajęcia i limit miejsc zapisuje wyłącznie Class Service, karnety — wyłącznie Membership Service. Booking Service przechowuje tylko identyfikatory `class_id` i `membership_id`, bez kopii danych innych usług. Podział wynika z odpowiedzialności biznesowej: Class Service odpowiada na pytanie *czy i kiedy odbywają się zajęcia oraz ile mają miejsc*, Membership — *czy członek ma prawo korzystać z klubu*, a Booking — *kto ma miejsce na konkretnych zajęciach, a kto czeka*. Zapisy zmieniają się wiele razy dziennie, grafik zajęć i karnety — rzadko.
 
-### 1.7. Przyszłe wywołanie HTTP (niezaimplementowane na LAB1)
+### 1.7. Przyszłe wywołanie HTTP (zaplanowane na LAB1, zrealizowane w LAB3 — sekcja „Etap LAB3”)
 - nadawca: Booking Service, odbiorca: Class Service,
 - kiedy: przy `POST /bookings`, przed zapisem,
 - metoda i ścieżka: `GET /classes/{class_id}`, np. `GET /classes/C-001`,
@@ -90,7 +90,7 @@ Pozostałe reguły:
 - rezygnacja z listy rezerwowej i potwierdzenie obecności nie zwalniają miejsca, więc nikt nie awansuje,
 - członek może mieć tylko jeden aktywny zapis (`confirmed` lub `waitlisted`) na te same zajęcia; po rezygnacji może zapisać się ponownie.
 
-Usługa nie zna limitu miejsc zajęć (należy do Class Service), dlatego nowy zapis dostaje confirmed, chyba że na zajęcia czeka już lista rezerwowa. Decyzja na podstawie limitu dojdzie razem z wywołaniem z sekcji 1.7. Wszystkie warunki odrzucenia są sprawdzane w transakcji przed zapisem do bazy.
+Na LAB1 i LAB2 usługa nie znała limitu miejsc zajęć (należy do Class Service), dlatego nowy zapis dostawał `confirmed`, chyba że na zajęcia czekała już lista rezerwowa. Od LAB3 limit pobierany jest z Class Service: `confirmed`, gdy liczba zapisów `confirmed` jest mniejsza niż `capacity` i lista rezerwowa jest pusta, w przeciwnym razie `waitlisted` (sekcja „Etap LAB3”). Wszystkie warunki odrzucenia są sprawdzane w transakcji przed zapisem do bazy.
 
 ## 3. Kontrakt API
 
@@ -99,7 +99,7 @@ Usługa nie zna limitu miejsc zajęć (należy do Class Service), dlatego nowy z
 | GET    | `/health`                       | Status i nazwa usługi                                             | 200              | —        |
 | GET    | `/bookings`                     | Lista zapisów, opcjonalne filtry `?class_id=` i `?membership_id=` | 200 (także `[]`) | —        |
 | GET    | `/bookings/{booking_id}`        | Szczegóły zapisu (nagłówek X-Cache: `HIT` / `MISS` / `BYPASS`)    | 200              | 404      |
-| POST   | `/bookings`                     | Zapis na zajęcia                                                  | 201              | 409, 422 |
+| POST   | `/bookings`                     | Zapis na zajęcia                                                  | 201              | 409, 422; od LAB3 także 404, 502, 503 |
 | PATCH  | `/bookings/{booking_id}/cancel` | Rezygnacja (z awansem z listy rezerwowej)                         | 200              | 404, 409 |
 | PATCH  | `/bookings/{booking_id}/attend` | Potwierdzenie obecności                                           | 200              | 404, 409 |
 | GET    | `/classes/{class_id}/waitlist`  | Lista rezerwowa zajęć w kolejności                                | 200 (także `[]`) | —        |
@@ -191,7 +191,7 @@ Testy: `tests/test_health.py` (1), `tests/test_bookings.py` (16), `tests/test_pe
 
 Pozostałe testy reguł: `test_new_booking_joins_existing_waitlist` (nowy zapis na C-001 trafia na koniec listy rezerwowej), `test_member_can_book_again_after_cancellation`, `test_cancel_waitlisted_does_not_promote_anyone`, `test_cancel_cancelled_booking_returns_409_and_keeps_state`, `test_attend_confirmed_booking` (obecność nie zwalnia miejsca), `test_attended_booking_cannot_be_cancelled`, `test_waitlist_is_ordered_and_empty_list_is_200`.
 
-Wynik testów (`.\.venv\Scripts\python.exe -m pytest -q`): 27 passed.
+Wynik testów (`.\.venv\Scripts\python.exe -m pytest -q`): `27 passed` na etapie LAB2; od LAB3 `46 passed` (sekcja „Etap LAB3”).
 
 ### Sprawdzenie ręczne przez HTTP
 
@@ -279,8 +279,7 @@ API Gateway (planowany)
 
 ## 7. Ograniczenia, autorzy i AI
 
-- usługa nie zna limitu miejsc zajęć — nowy zapis dostaje `confirmed`, chyba że na zajęcia czeka już lista rezerwowa; limit z Class Service dojdzie w kolejnych etapach (sekcja 1.7),
-- usługa nie sprawdza, czy zajęcia `class_id` istnieją i są zaplanowane ani czy karnet `membership_id` jest ważny — to dane innych usług,
+- (stan LAB1–LAB2) usługa nie znała limitu miejsc zajęć i nie sprawdzała zajęć ani karnetu — od LAB3 robi to przez Class Service i Membership Service (sekcja „Etap LAB3”),
 - potwierdzenie obecności nie sprawdza, czy zajęcia już się odbyły, a rezygnacja nie ma limitu czasu przed zajęciami,
 - dwa równoległe zapisy tego samego członka zatrzyma indeks częściowy w bazie, ale dwa równoległe zapisy różnych osób mogą oba trafić na pustą listę rezerwową,
 - create_all nie zmienia istniejących tabel, zmiana schematu wymaga usunięcia booking.db albo migracji,
@@ -383,7 +382,7 @@ Ograniczenia:
 - **Nieudane unieważnianie:** commit w bazie i `DEL` w Redis nie są jedną transakcją — po nieudanym `DEL` stary status (np. `waitlisted` awansowanej osoby) może być widoczny do końca TTL.
 - **Współbieżność:** dwa równoległe zapisy tego samego członka zatrzyma indeks częściowy, ale dwa równoległe zapisy różnych osób mogą oba trafić na pustą listę rezerwową; nadawanie kolejnego `id` też nie jest chronione (drugi zapis dostanie 409 z unikalności klucza).
 - **Zmiany schematu:** `create_all` nie zmienia istniejących tabel — zmiana modelu wymaga usunięcia `booking.db` albo migracji.
-- **Limit miejsc i ważność karnetu** nadal nie są sprawdzane — to dane Class i Membership Service (LAB3).
+- **Limit miejsc i ważność karnetu** na etapie LAB2 nie były sprawdzane — dodano w LAB3 (zapytania do Class i Membership Service).
 - **Czy cache jest właściwy dla odbiorcy:** tak dla podglądu pojedynczego zapisu; nie dla listy rezerwowej, dlatego nie jest cache'owana.
 ## Dokumentacja i autorzy
  
@@ -395,3 +394,79 @@ Ograniczenia:
 - **Wkład:** Dominik - cały etap LAB2 (sekcja 7 zawiera podział całej usługi).
 - **AI:** Claude (Anthropic) - szkic kodu i testów LAB2; `database.py` i `cache.py` z paczki LAB2 bez zmian. Weryfikacja: `pytest -q` (`27 passed`), uruchomienie usługi z restartem, scenariusze z Redis (`manual-redis-booking.ps1`).
 - **Kolejny etap:** LAB3 — rejestracja w Eurece jako `BOOKING-SERVICE` (8104); przy `POST /bookings` odnajdywanie `CLASS-SERVICE` (zajęcia `scheduled`, limit miejsc decyduje `confirmed`/`waitlisted`) i `MEMBERSHIP-SERVICE` (karnet aktywny, nie `gym_only`) po nazwie logicznej, z mapowaniem 404/409/502/503.
+
+# Etap LAB3 — rejestracja w Eurece i wywołania Class Service oraz Membership Service
+
+Wspólna dokumentacja LAB3 całego systemu (wszystkie usługi, uruchomienie z Eureką i `start.ps1`, kontrakty, wyniki scenariuszy ręcznych, ograniczenia, źródła) jest w głównym [README](../README.md). Poniżej tylko zmiany w tej usłudze.
+
+## Zmiany w Booking Service
+
+- **Rejestracja:** usługa rejestruje się w Eurece jako `BOOKING-SERVICE` na porcie 8104 (`app/eureka.py`, zmienne `EUREKA_SERVER_URL`, `SERVICE_NAME`, `SERVICE_PORT`, `INSTANCE_IP`, `INSTANCE_HOST`; zależność `py-eureka-client==0.13.3`).
+- **Cykl życia:** `create_app(database_url=None, redis_client=None, now=None, eureka_client=None)`. Dotychczasowy `lifespan` z LAB2 nazywa się `storage_lifespan`; nowy `lifespan`: baza i Redis -> `eureka_client.start()` -> obsługa żądań -> `eureka_client.stop()` -> zamknięcie Redis i bazy.
+- **Sprawdzenie przed zapisem:** `POST /bookings` po walidacji Pydantic pobiera najpierw `GET /classes/{class_id}` z `CLASS-SERVICE`, potem `GET /memberships/{membership_id}` z `MEMBERSHIP-SERVICE` (`app/eligibility.py`, `do_service`, timeout 3 s). Gdy zajęcia odrzucą zapis, karnet nie jest już sprawdzany. Endpoint jest `async def`, a zapis SQLAlchemy wykonuje się przez `run_in_threadpool`.
+- **Limit miejsc:** `capacity` z odpowiedzi Class Service trafia do `BookingRepository.create_booking(payload, capacity)`. Zapis dostaje `confirmed`, gdy liczba zapisów `confirmed` na te zajęcia jest mniejsza niż limit i lista rezerwowa jest pusta, w przeciwnym razie `waitlisted`. Awans z listy rezerwowej po rezygnacji działa bez zmian (LAB1–LAB2).
+
+| Sytuacja | Odpowiedź `POST /bookings` |
+|---|---|
+| zajęcia `scheduled`, karnet `active`, typ i termin pasują | reguła duplikatu, potem 201 `confirmed` albo `waitlisted` |
+| zajęcia nie istnieją / karnet nie istnieje | 404 `Class not found` / `Membership not found` |
+| zajęcia `finished` lub `cancelled` | 409 `Class is not open for booking (status '...')` |
+| karnet nie jest `active` | 409 `Membership is not active (status '...')` |
+| karnet `gym_only` (bez zajęć grupowych) | 409 `Membership type 'gym_only' does not include group classes` |
+| data zajęć poza okresem ważności karnetu | 409 `Membership is not valid on the class date` |
+| karnet `morning`, zajęcia zaczynają się o 12:00 lub później | 409 `Membership type 'morning' allows only classes starting before 12:00` |
+| inny błąd HTTP / odpowiedź bez wymaganych pól | 502 `Class Service returned an HTTP error` / `Class Service returned an invalid response` (analogicznie Membership) |
+| brak instancji, brak połączenia, timeout | 503 `Class Service is unavailable` / `Membership Service is unavailable` |
+
+Przy każdym błędzie zależności zapis nie powstaje. Pozostałe endpointy, baza, cache i reguły z LAB1–LAB2 bez zmian.
+
+## Uruchomienie z Eureką
+
+```powershell
+$env:EUREKA_SERVER_URL = 'http://127.0.0.1:8761'
+$env:SERVICE_NAME = 'BOOKING-SERVICE'
+$env:SERVICE_PORT = '8104'
+$env:CACHE_PREFIX = 'lab2:album123456:booking-service'
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8104
+```
+
+`SERVICE_PORT` musi być równy `--port`; usługę uruchamiamy we własnym terminalu. Do zapisu potrzebne są działające Class Service i Membership Service (a Class Service przy tworzeniu zajęć — Trainer Service). Całość uruchamia `start.ps1` w katalogu głównym.
+
+## Testy LAB3
+
+Wynik `.\.venv\Scripts\python.exe -m pytest -q`: `46 passed` (27 testów LAB1–LAB2 + 19 testów LAB3). Testy nie łączą się z Eureką — `tests/conftest.py` wstrzykuje atrapę `FakeEurekaClient` (`start`, `stop`, `do_service`), która odpowiada jak Class Service i Membership Service na danych testowych (m.in. zajęcia z limitem 1 miejsca, odwołane zajęcia, karnety `morning`, `gym_only`, zawieszony i wygasły przed datą zajęć). Plik testów LAB2 ma teraz nazwę `tests/test_persistence_and_cache.py` (poprawiona literówka).
+
+| Test | Co wykazuje |
+|---|---|
+| `test_eureka_lifecycle.py::test_eureka_client_starts_and_stops_with_the_app` | klient Eureki startuje i zatrzymuje się razem z aplikacją |
+| `test_booking_checks_class_and_membership_by_logical_names` | 201; wywołania `("CLASS-SERVICE", "/classes/C-003", "json", 3)` i `("MEMBERSHIP-SERVICE", "/memberships/M-001", "json", 3)` w tej kolejności |
+| `test_full_class_puts_member_on_waitlist` | zajęcia z limitem 1: pierwszy zapis `confirmed`, drugi `waitlisted` |
+| `test_unknown_class_returns_404_without_asking_membership` | 404 `Class not found`; Membership Service nie jest pytany |
+| `test_class_not_scheduled_returns_409` | odwołane zajęcia → 409 |
+| `test_class_service_unavailable_returns_503` (`URLError`, `TimeoutError`) | 503, `/health` nadal 200, brak nowego zapisu |
+| `test_class_service_http_error_returns_502`, `test_invalid_class_response_returns_502` | błąd 500 lub zła odpowiedź Class Service → 502 |
+| `test_unknown_membership_returns_404` | 404 `Membership not found` |
+| `test_membership_rules_return_409` (zawieszony, `gym_only`, wygasły przed datą zajęć) | 409 z odpowiednim komunikatem, brak nowego zapisu |
+| `test_morning_membership_only_for_classes_before_noon` | `morning`: zajęcia o 9:00 → 201, o 18:00 → 409 |
+| `test_membership_service_unavailable_returns_503` (`URLError`, `TimeoutError`) | 503, `/health` nadal 200 |
+| `test_membership_service_http_error_returns_502` | błąd 500 Membership Service → 502 |
+| `test_invalid_ids_are_rejected_without_calling_other_services` | 422 bez żadnego wywołania przez Eurekę |
+| `test_remote_checks_do_not_bypass_local_duplicate_rule` | zajęcia i karnet poprawne, ale członek ma aktywny zapis → 409 reguły lokalnej |
+
+Testy LAB1–LAB2 dostają w fixture `client` atrapę Eureki; dane atrapy są dobrane tak, żeby zachowały dotychczasowe scenariusze (np. C-002 jest w atrapie `scheduled`, choć w danych startowych Class Service jest odwołane).
+
+Wyniki ręcznych scenariuszy z prawdziwą Eureką i pozostałymi usługami (rejestracja, 201 `confirmed`, pełne zajęcia → `waitlisted`, awans, 404, 409 dla zajęć i karnetów, 503 przy zatrzymanym Class lub Membership Service i powrót do 201 po ok. 35–39 s) — tabela „Przepływ Booking -> Class i Booking -> Membership” w głównym [README](../README.md).
+
+## Ograniczenia LAB3
+
+- sprawdzenie zajęć i karnetu oraz zapis nie są atomowe — między odpowiedziami innych usług a zapisem zajęcia mogą zostać odwołane, a karnet zawieszony,
+- limit miejsc jest liczony we własnej bazie w chwili zapisu; dwa równoczesne zapisy na ostatnie miejsce mogą oba dostać `confirmed`, a zmniejszenie `capacity` w Class Service nie przesuwa istniejących zapisów na listę rezerwową,
+- odpowiedzi `GET /classes/{id}` i `GET /memberships/{id}` mogą pochodzić z cache Redis usług docelowych — po nieudanym unieważnieniu przez TTL (60 s) możliwy stary status,
+- dane startowe z LAB1 mają na C-001 dwie osoby na liście rezerwowej, choć zajęcia mają 12 miejsc (powstały, zanim usługa znała limit); przez regułę „nie omijaj kolejki” każdy nowy zapis na C-001 trafia na listę rezerwową — limit miejsc pokazano na nowych zajęciach C-003 z limitem 1,
+- po ponownym uruchomieniu usługi docelowej pierwsze żądania mogą jeszcze dawać 503, dopóki Booking Service nie odświeży kopii rejestru (w próbach ok. 35–39 s),
+- jedna próba wywołania z timeoutem 3 s na usługę, bez ponowień i circuit breakera (zgodnie z zakresem LAB3).
+
+## Autorzy i AI (LAB3)
+
+- **Wkład:** Julia — rejestracja w Eurece, sprawdzenie zajęć i karnetu (`app/eligibility.py`), limit miejsc w `repository.py`, testy LAB3 z atrapą, scenariusze ręczne na prawdziwej Eurece, dopisanie usługi do `start.ps1`, dokumentacja LAB3.
+- **AI:** Claude (Anthropic) — szkic fragmentów kodu, testów i dokumentacji LAB3 na wzór pozostałych usług. Weryfikacja: `pytest -q` (`46 passed`), scenariusze ręczne z głównego README na prawdziwej Eurece z czterema usługami, sprawdzenie w logach Class i Membership Service, że zapytania faktycznie przychodzą, przeczytanie i omówienie kodu.
