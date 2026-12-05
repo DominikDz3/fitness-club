@@ -4,9 +4,10 @@ from datetime import datetime
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
-from app.db_models import AvailabilityRow, SessionRow, TrainerRow
+from app.db_models import AvailabilityRow, ClassReservationRow, SessionRow, TrainerRow
 from app.models import (
-    Availability, AvailabilityCreate, Session, SessionCreate, Trainer, TrainerCreate,
+    Availability, AvailabilityCreate, Reservation, ReservationCreate, ScheduleEntry, Session,
+    SessionCreate, Trainer, TrainerCreate,
 )
 
 SEED_TRAINERS = [
@@ -81,6 +82,13 @@ class TrainerRepository:
                 )
                 if planned is not None:
                     raise Conflict("Trainer has scheduled sessions and cannot be deactivated")
+                reserved = db.scalar(
+                    select(ClassReservationRow.class_id)
+                    .where(ClassReservationRow.trainer_id == trainer_id)
+                    .limit(1)
+                )
+                if reserved is not None:
+                    raise Conflict("Trainer leads group classes and cannot be deactivated")
             row.status = status
             result = Trainer.model_validate(row)
         return result
@@ -132,23 +140,9 @@ class TrainerRepository:
                 if trainer.status != "active":
                     raise Conflict("Trainer is inactive")
 
-                start, end = payload.starts_at, payload.ends_at
-                inside_block = db.scalar(
-                    select(AvailabilityRow.id)
-                    .where(AvailabilityRow.trainer_id == trainer.id,
-                           AvailabilityRow.starts_at <= start,
-                           AvailabilityRow.ends_at >= end)
-                    .limit(1)
-                )
-                if inside_block is None:
+                if not self._inside_availability(db, trainer.id, payload.starts_at, payload.ends_at):
                     raise Conflict("Session is outside trainer availability")
-
-                planned = db.scalars(
-                    select(SessionRow).where(SessionRow.trainer_id == trainer.id,
-                                             SessionRow.status == "scheduled")
-                ).all()
-                if any(overlaps(start, end, s.starts_at, s.ends_at) for s in planned):
-                    raise Conflict("Trainer already has a session at this time")
+                self._check_trainer_free(db, trainer.id, payload.starts_at, payload.ends_at)
 
                 row = SessionRow(id=self._next_id(db, SessionRow, "S"), status="scheduled",
                                  **payload.model_dump())
@@ -165,6 +159,83 @@ class TrainerRepository:
             row.status = "cancelled"
             result = Session.model_validate(row)
         return result
+
+    # --- rezerwacje trenera pod zajęcia grupowe ---
+
+    def reserve_for_class(self, trainer_id: str, payload: ReservationCreate) -> tuple[Reservation, bool]:
+        """Zwraca rezerwację i informację, czy została utworzona teraz (False = ponowione żądanie)."""
+        with self._unique_guard():
+            with self.sessions.begin() as db:
+                trainer = self._trainer_row(db, trainer_id)
+
+                existing = db.get(ClassReservationRow, payload.class_id)
+                if existing is not None:
+                    same = (existing.trainer_id == trainer_id
+                            and existing.starts_at == payload.starts_at
+                            and existing.ends_at == payload.ends_at)
+                    if not same:
+                        raise Conflict("Class already has a different trainer reservation")
+                    return Reservation.model_validate(existing), False
+
+                if trainer.status != "active":
+                    raise Conflict("Trainer is inactive")
+                if not self._inside_availability(db, trainer_id, payload.starts_at, payload.ends_at):
+                    raise Conflict("Class is outside trainer availability")
+                self._check_trainer_free(db, trainer_id, payload.starts_at, payload.ends_at)
+
+                row = ClassReservationRow(trainer_id=trainer_id, **payload.model_dump())
+                db.add(row)
+                db.flush()
+                result = Reservation.model_validate(row)
+        return result, True
+
+    def release_reservation(self, trainer_id: str, class_id: str) -> None:
+        with self.sessions.begin() as db:
+            row = db.get(ClassReservationRow, class_id)
+            if row is not None and row.trainer_id == trainer_id:
+                db.delete(row)
+
+    def schedule(self, trainer_id: str) -> list[ScheduleEntry]:
+        with self.sessions() as db:
+            self._trainer_row(db, trainer_id)
+            sessions = db.scalars(
+                select(SessionRow).where(SessionRow.trainer_id == trainer_id,
+                                         SessionRow.status == "scheduled")
+            ).all()
+            classes = db.scalars(
+                select(ClassReservationRow).where(ClassReservationRow.trainer_id == trainer_id)
+            ).all()
+            entries = [ScheduleEntry(kind="session", id=s.id, starts_at=s.starts_at, ends_at=s.ends_at)
+                       for s in sessions]
+            entries += [ScheduleEntry(kind="class", id=c.class_id, starts_at=c.starts_at, ends_at=c.ends_at)
+                        for c in classes]
+            return sorted(entries, key=lambda e: (e.starts_at, e.id))
+
+    @staticmethod
+    def _inside_availability(db, trainer_id: str, start, end) -> bool:
+        block = db.scalar(
+            select(AvailabilityRow.id)
+            .where(AvailabilityRow.trainer_id == trainer_id,
+                   AvailabilityRow.starts_at <= start,
+                   AvailabilityRow.ends_at >= end)
+            .limit(1)
+        )
+        return block is not None
+
+    @staticmethod
+    def _check_trainer_free(db, trainer_id: str, start, end) -> None:
+        planned = db.scalars(
+            select(SessionRow).where(SessionRow.trainer_id == trainer_id,
+                                     SessionRow.status == "scheduled")
+        ).all()
+        if any(overlaps(start, end, s.starts_at, s.ends_at) for s in planned):
+            raise Conflict("Trainer already has a session at this time")
+
+        classes = db.scalars(
+            select(ClassReservationRow).where(ClassReservationRow.trainer_id == trainer_id)
+        ).all()
+        if any(overlaps(start, end, c.starts_at, c.ends_at) for c in classes):
+            raise Conflict("Trainer leads a group class at this time")
 
     @staticmethod
     def _trainer_row(db, trainer_id: str) -> TrainerRow:

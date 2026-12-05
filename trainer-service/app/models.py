@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 TrainerStatus = Literal["active", "inactive"]
 SessionStatus = Literal["scheduled", "cancelled"]
+ScheduleKind = Literal["session", "class"]
 
 MAX_BLOCK = timedelta(hours=12)
 MIN_SESSION = timedelta(minutes=30)
@@ -85,3 +86,23 @@ class Session(BaseModel):
     starts_at: datetime
     ends_at: datetime
     status: SessionStatus
+
+
+class ReservationCreate(TimeRange):
+    class_id: str = Field(pattern=r"^C-\d{3,}$")
+
+
+class Reservation(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    class_id: str
+    trainer_id: str
+    starts_at: datetime
+    ends_at: datetime
+
+
+class ScheduleEntry(BaseModel):
+    kind: ScheduleKind
+    id: str
+    starts_at: datetime
+    ends_at: datetime

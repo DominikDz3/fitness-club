@@ -11,8 +11,8 @@ from app.database import Base, make_database
 from app.eureka import create_eureka_client
 from app.membership_client import ensure_membership_allows_session
 from app.models import (
-    Availability, AvailabilityCreate, Session, SessionCreate, Trainer, TrainerCreate,
-    TrainerStatusUpdate,
+    Availability, AvailabilityCreate, Reservation, ReservationCreate, ScheduleEntry, Session,
+    SessionCreate, Trainer, TrainerCreate, TrainerStatusUpdate,
 )
 from app.repository import Conflict, NotFound, TrainerRepository
 
@@ -116,6 +116,23 @@ def create_app(database_url=None, redis_client=None, eureka_client=None) -> Fast
     @app.post("/trainers/{trainer_id}/availability", response_model=Availability, status_code=201)
     def add_availability(trainer_id: str, payload: AvailabilityCreate, request: Request):
         return repo(request).add_availability(trainer_id, payload)
+
+    @app.post("/trainers/{trainer_id}/reservations", response_model=Reservation, status_code=201)
+    def reserve_for_class(trainer_id: str, payload: ReservationCreate, request: Request, response: Response):
+        reservation, created = repo(request).reserve_for_class(trainer_id, payload)
+        if not created:
+            response.status_code = 200
+        return reservation
+
+    @app.delete("/trainers/{trainer_id}/reservations/{class_id}", status_code=204)
+    def release_reservation(trainer_id: str, class_id: str, request: Request):
+        # odwołanie zajęć albo kompensacja po nieudanym zapisie w Class Service
+        repo(request).release_reservation(trainer_id, class_id)
+        return Response(status_code=204)
+
+    @app.get("/trainers/{trainer_id}/schedule", response_model=list[ScheduleEntry])
+    def trainer_schedule(trainer_id: str, request: Request):
+        return repo(request).schedule(trainer_id)
 
     @app.get("/sessions", response_model=list[Session])
     def list_sessions(request: Request):
