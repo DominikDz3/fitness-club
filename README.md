@@ -230,13 +230,13 @@ Ręczne próby na prawdziwej Eurece (Docker Compose), Redis 7 w Dockerze, usług
 
 #### Przepływ Trainer → Membership
 
-| Scenariusz | Stan początkowy i żądanie | Oczekiwany wynik | Wynik rzeczywisty | Przywrócenie stanu |
-|---|---|---|---|---|
-| Odnajdywanie | wszystkie usługi `UP`; `POST /sessions` dla T-001, karnet `M-001`, termin w bloku dostępności | 201, sesja zapisana | WPISZ_WYNIK | usunięcie `trainer.db` |
-| Brak zasobu | `POST /sessions` z `membership_id` `M-999` | 404 `Membership not found`, sesja nie powstaje | WPISZ_WYNIK | — |
-| Reguła zależna od danych innej usługi | `POST /sessions` z karnetem `M-002` (`suspended`) | 409 `Membership is not active (status 'suspended')` | WPISZ_WYNIK | — |
-| Awaria zależności | `Ctrl+C` tylko w Membership Service; ponowienie `POST /sessions`; `GET /health` Trainer Service | 503 `Membership Service is unavailable`; health Trainer nadal 200 | WPISZ_WYNIK | ponowne uruchomienie Membership |
-| Ponowne uruchomienie usługi wywoływanej | uruchomienie Membership, oczekiwanie na odświeżenie rejestru, ponowienie żądania | ponownie 201 | WPISZ_WYNIK (po ilu sekundach) | — |
+| Scenariusz                              | Stan początkowy i żądanie                                                                       | Oczekiwany wynik                                                  | Wynik rzeczywisty                                                                                                                                                                  | Przywrócenie stanu              |
+|-----------------------------------------|-------------------------------------------------------------------------------------------------|-------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------------------------------|
+| Odnajdywanie                            | wszystkie usługi `UP`; `POST /sessions` dla T-001, karnet `M-001`, termin w bloku dostępności   | 201, sesja zapisana                                               | zgodny: 201, `S-002`, T-001, M-001, 2026-11-16 10:00–11:00, `scheduled`                                                                                                            | usunięcie `trainer.db`          |
+| Brak zasobu                             | `POST /sessions` z `membership_id` `M-999`                                                      | 404 `Membership not found`, sesja nie powstaje                    | zgodny: 404; liczba sesji bez zmian (2); treść `detail` sprawdza test `test_unknown_membership_returns_404_and_no_session`                                                         | —                               |
+| Reguła zależna od danych innej usługi   | `POST /sessions` z karnetem `M-002` (`suspended`)                                               | 409 `Membership is not active (status 'suspended')`               | zgodny: `GET /memberships/M-002 → expired`; `POST /sessions → 409`; liczba sesji bez zmian (2); treść `detail` sprawdza test `test_suspended_membership_returns_409_and_no_session` | —                               |
+| Awaria zależności                       | `Ctrl+C` tylko w Membership Service; ponowienie `POST /sessions`; `GET /health` Trainer Service | 503 `Membership Service is unavailable`; health Trainer nadal 200 | zgodny: 503; GET /health Trainer → 200 {"status":"ok","service":"trainer-service"}; liczba sesji bez zmian (2)                                                                     | ponowne uruchomienie Membership |
+| Ponowne uruchomienie usługi wywoływanej | uruchomienie Membership, oczekiwanie na odświeżenie rejestru, ponowienie żądania                | ponownie 201                                                      | zgodny: od startu Membership żądanie ponawiane co 5 s - 503 do 52 s, 201 (`S-003`) po ok. 58 s (odświeżenie rejestru w Eurece i w kliencie Trainer Service)                          | —                               |
 
 #### Przepływ Class → Trainer
 
