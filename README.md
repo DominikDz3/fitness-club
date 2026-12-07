@@ -24,7 +24,7 @@ Każda usługa ma własne API, własną bazę (`app.db`, `trainer.db`, `class.db
 
 W LAB3 działają cztery przepływy między usługami:
 - **Trainer -> Membership:** przy umówieniu treningu personalnego (`POST /sessions`) Trainer Service sprawdza karnet. Karnet należy do Membership Service, więc Trainer Service przechowuje tylko `membership_id`.
-- **Class -> Trainer:** przy tworzeniu zajęć grupowych (`POST /classes`) Class Service sprawdza, czy trener istnieje i jest aktywny. Trener należy do Trainer Service, więc Class Service przechowuje tylko `trainer_id`.
+- **Class -> Trainer:** przy tworzeniu zajęć grupowych (`POST /classes`) Class Service **rezerwuje termin trenera** w Trainer Service, a przy odwołaniu zajęć go zwalnia. Trainer Service jest jedynym właścicielem kalendarza trenera (dostępność, treningi personalne i zajęcia grupowe), więc tylko on sprawdza kolizje. Class Service przechowuje tylko `trainer_id`.
 - **Booking -> Class** i **Booking -> Membership:** przy zapisie na zajęcia (`POST /bookings`) Booking Service pobiera zajęcia (status, termin, limit miejsc) i karnet (status, typ, okres ważności). Limit miejsc decyduje, czy członek dostaje miejsce (`confirmed`), czy trafia na listę rezerwową (`waitlisted`). Booking Service przechowuje tylko `class_id` i `membership_id`.
 
 We wszystkich przypadkach usługa wywołująca zna tylko **nazwę logiczną** usługi docelowej; jej adres pobiera z rejestru Eureka. Żądanie biznesowe nie przechodzi przez Eurekę — idzie bezpośrednio do odnalezionej instancji.
@@ -41,7 +41,7 @@ flowchart LR
     K -->|"POST /classes"| C
     K -->|"POST /bookings"| B
     T -->|"GET /memberships/{id}"| M
-    C -->|"GET /trainers/{id}"| T
+    C -->|"POST / DELETE /trainers/{id}/reservations"| T
     B -->|"GET /classes/{id}"| C
     B -->|"GET /memberships/{id}"| M
     M -.->|"rejestracja, heartbeat"| E
@@ -148,24 +148,27 @@ Zatrzymanie i reset: `Ctrl+C` w terminalach usług; `docker compose down` w `lab
 
 - **timeout wywołania:** 3 s (`timeout=3` w `do_service`).
 
-#### Class → Trainer
+#### Class → Trainer (rezerwacja terminu)
 
-- **usługa wywołująca:** Class Service, w `POST /classes`, po walidacji Pydantic, a przed sprawdzeniem kolizji trenera i zapisem (`app/trainer_client.py`),
+Do tagu `lab3` Class Service tylko odczytywał trenera (`GET /trainers/{id}`), a kolizje sprawdzał sam, wyłącznie między zajęciami grupowymi — trening personalny i zajęcia w tej samej godzinie nie były wykrywane. Po uwadze prowadzącego kalendarz trenera ma jednego właściciela: Trainer Service (kontrakt w README Trainer Service, sekcja 1.8).
+
+- **usługa wywołująca:** Class Service (`app/trainer_client.py`),
 - **nazwa logiczna odnajdywanej usługi:** `TRAINER-SERVICE`,
-- **metoda i ścieżka:** `GET /trainers/{trainer_id}`, np. `GET /trainers/T-001`,
-- **dane wejściowe i odpowiedź:** bez body; Class Service odczytuje z odpowiedzi tylko `id` i `status`,
-- **obsługa błędów zależności:**
+- **`POST /classes`:** walidacja Pydantic (422) → Class Service nadaje `class_id` → `POST /trainers/{trainer_id}/reservations` z `{"class_id": "C-003", "starts_at": "...", "ends_at": "..."}` → po 201 (nowa rezerwacja) lub 200 (ta sama rezerwacja już istnieje, np. przy ponowieniu) zapis zajęć w bazie,
+- **kompensacja:** gdy zapis zajęć się nie uda, gdy odpowiedź na rezerwację nie dotrze (brak połączenia, timeout — rezerwacja mogła powstać) albo gdy odpowiedź jest niepoprawna, Class Service wysyła `DELETE /trainers/{trainer_id}/reservations/{class_id}`,
+- **`PATCH /classes/{id}/cancel`:** sprawdzenie lokalne (404 / 409) → `DELETE` rezerwacji (Trainer zawsze odpowiada 204, więc można ponawiać) → odwołanie zajęć w bazie; gdy Trainer Service nie odpowiada — 503 i zajęcia **zostają** `scheduled` (nigdy odwołane zajęcia z wiszącą rezerwacją). `finish` nie zwalnia terminu — zajęcia zostają w planie trenera jako historia,
+- **obsługa odpowiedzi:**
 
   | Sytuacja | Odpowiedź Class Service |
   |---|---|
-  | trener `active` | sprawdzenie kolizji trenera, potem 201 |
-  | trener w innym statusie | 409 `Trainer is not active (status '...')` |
-  | Trainer zwraca 404 | 404 `Trainer not found` |
-  | Trainer zwraca inny błąd HTTP | 502 `Trainer Service returned an HTTP error` |
-  | odpowiedź bez wymaganych pól | 502 `Trainer Service returned an invalid response` |
-  | brak instancji, brak połączenia, timeout | 503 `Trainer Service is unavailable` |
+  | Trainer 201 / 200 | zapis zajęć, 201 |
+  | Trainer 404 | 404 `Trainer not found` |
+  | Trainer 409 (trener nieaktywny, termin poza dostępnością, kolizja z treningiem lub innymi zajęciami) | 409 z komunikatem z Trainer Service, np. `Class is outside trainer availability`, `Trainer already has a session at this time`, `Trainer leads a group class at this time` |
+  | Trainer 422 / inny błąd HTTP | 502 `Trainer Service returned an HTTP error` |
+  | odpowiedź bez wymaganych pól | kompensacja, 502 `Trainer Service returned an invalid response` |
+  | brak instancji, brak połączenia, timeout | kompensacja, 503 `Trainer Service is unavailable` |
 
-- **timeout wywołania:** 3 s.
+- **timeout wywołania:** 3 s; żądania z treścią mają nagłówek `Content-Type: application/json`.
 
 #### Booking -> Class i Booking -> Membership
 
@@ -203,16 +206,17 @@ sequenceDiagram
     C->>E: rejestracja CLASS-SERVICE, pobranie rejestru
     E-->>C: lista instancji (lokalna kopia, odświeżana okresowo)
     K->>C: POST /classes {"trainer_id": "T-001", ...}
-    C->>C: walidacja Pydantic (422)
-    C->>T: GET /trainers/T-001 (adres z kopii rejestru)
-    alt trener aktywny
-        T-->>C: 200 {"status": "active"}
-        C->>C: reguła kolizji, zapis w SQLite
+    C->>C: walidacja Pydantic (422), nadanie class_id
+    C->>T: POST /trainers/T-001/reservations (adres z kopii rejestru)
+    alt termin wolny
+        T-->>C: 201 rezerwacja
+        C->>C: zapis zajęć w SQLite
         C-->>K: 201
-    else brak trenera / nieaktywny
-        T-->>C: 404 / 200 {"status": "inactive"}
-        C-->>K: 404 / 409
+    else brak trenera / kolizja, nieaktywny, poza dostępnością
+        T-->>C: 404 / 409
+        C-->>K: 404 / 409 (komunikat z Trainer Service)
     else brak połączenia lub timeout
+        C->>T: DELETE /trainers/T-001/reservations/{class_id} (kompensacja)
         C-->>K: 503
     end
 ```
@@ -238,16 +242,22 @@ Ręczne próby na prawdziwej Eurece (Docker Compose), Redis 7 w Dockerze, usług
 | Awaria zależności                       | `Ctrl+C` tylko w Membership Service; ponowienie `POST /sessions`; `GET /health` Trainer Service | 503 `Membership Service is unavailable`; health Trainer nadal 200 | zgodny: 503; GET /health Trainer → 200 {"status":"ok","service":"trainer-service"}; liczba sesji bez zmian (2)                                                                     | ponowne uruchomienie Membership |
 | Ponowne uruchomienie usługi wywoływanej | uruchomienie Membership, oczekiwanie na odświeżenie rejestru, ponowienie żądania                | ponownie 201                                                      | zgodny: od startu Membership żądanie ponawiane co 5 s - 503 do 52 s, 201 (`S-003`) po ok. 58 s (odświeżenie rejestru w Eurece i w kliencie Trainer Service)                          | —                               |
 
-#### Przepływ Class → Trainer
+#### Przepływ Class → Trainer (rezerwacja terminu)
+
+Uruchomienie przez `start.ps1 -Fresh` na gałęzi z kalendarzem trenera. Dane startowe: T-001 aktywny z dostępnością tylko 2026-11-16, T-002 nieaktywny, trening S-001 (T-001, 2026-11-16 09:00–10:00). Zajęcia przez Swagger UI Class Service, treningi i dostępność przez Swagger UI Trainer Service, plan trenera przez `curl.exe http://localhost:8102/trainers/T-001/schedule`. (Wyniki z tagu `lab3`, gdy Class Service tylko odczytywał trenera przez `GET /trainers/{id}`, są w historii repozytorium.)
 
 | Scenariusz | Stan początkowy i żądanie | Oczekiwany wynik | Wynik rzeczywisty | Przywrócenie stanu |
 |---|---|---|---|---|
-| Odnajdywanie | wszystkie usługi `UP`; `POST /classes` z `trainer_id` `T-001`, termin bez kolizji | 201, zajęcia zapisane | zgodny: 201, `C-003`, `trainer_id` `T-001`, `scheduled`; w logu Trainer Service `GET /trainers/T-001` 200 | usunięcie `class.db` |
-| Brak zasobu | `POST /classes` z `trainer_id` `T-999` | 404 `Trainer not found`, zajęcia nie powstają | zgodny: 404 `Trainer not found`; w logu Trainer Service `GET /trainers/T-999` 404; `GET /classes` bez nowych zajęć | — |
-| Reguła zależna od danych innej usługi | `POST /classes` z `trainer_id` `T-002` (`inactive`) | 409 `Trainer is not active (status 'inactive')` | zgodny: 409 `Trainer is not active (status 'inactive')`; w logu Trainer Service `GET /trainers/T-002` 200 | — |
-| Reguła lokalna po udanym odnalezieniu | `POST /classes` z `T-001` w terminie kolidującym z C-001 | 409 `Trainer already has a class at this time` | zgodny: 409 `Trainer already has a class at this time`; Trainer Service zapytany (`GET /trainers/T-001` 200), odrzucenie przez regułę kolizji Class Service; `GET /classes` zwraca tylko C-001, C-002, C-003 | — |
-| Awaria zależności | `Ctrl+C` tylko w Trainer Service; ponowienie `POST /classes`; `GET /health` Class Service | 503 `Trainer Service is unavailable`; health Class nadal 200 | zgodny: Trainer Service zatrzymany (`Ctrl+C`); `POST /classes` (T-001, 2026-11-23 09:00–10:00) -> 503 `Trainer Service is unavailable`, zajęcia nie powstały; `GET /health` Class Service -> 200 `{"status":"ok","service":"class-service"}` | ponowne uruchomienie Trainer |
-| Ponowne uruchomienie usługi wywoływanej | uruchomienie Trainer, oczekiwanie na odświeżenie rejestru, ponowienie żądania | ponownie 201 | zgodny: Trainer Service uruchomiony o 13:38:23; ponawiany `POST /classes` z tym samym body zwrócił 201 o 13:39:08 — ok. 45 s (czas odświeżenia rejestru w Class Service); wcześniejsze próby -> 503  | — |
+| Termin poza dostępnością | `POST /classes` Zumba, T-001, 2026-12-10 10:00–11:00 | 409 `Class is outside trainer availability` | zgodny: 409 `Class is outside trainer availability`; w logu Trainer `POST /trainers/T-001/reservations` 409 | usunięcie baz (`-Fresh`) |
+| Odnajdywanie i rezerwacja | `POST /trainers/T-001/availability` 2026-12-10 08:00–20:00; ponownie `POST /classes` jak wyżej; plan trenera | 201 `A-003`; 201 zajęcia; w planie wpis `class` | zgodny: 201 `A-003`; 201 `C-003`; w logu Trainer `POST /trainers/T-001/reservations` 201; plan T-001: `{"kind":"class","id":"C-003","starts_at":"2026-12-10T10:00:00",...}` | — |
+| Trening w terminie zajęć (kalendarz w Trainer) | `POST /sessions` T-001, M-001, 2026-12-10 10:00–11:00 | 409 `Trainer leads a group class at this time` | zgodny: 409 `Trainer leads a group class at this time` | — |
+| Brak zasobu | `POST /classes` z `trainer_id` `T-999` | 404 `Trainer not found` | zgodny: 404 `Trainer not found`; w logu Trainer `POST /trainers/T-999/reservations` 404 | — |
+| Reguła zależna od danych innej usługi | `POST /classes` z `trainer_id` `T-002` | 409 `Trainer is inactive` | zgodny: 409 `Trainer is inactive`; w logu Trainer `POST /trainers/T-002/reservations` 409 | — |
+| Odwołanie zwalnia termin | `PATCH /classes/C-003/cancel`; plan trenera; `POST /sessions` jak wyżej | 200 `cancelled`; brak `C-003` w planie; trening 201 | zgodny: 200 `cancelled`; w logu Trainer `DELETE /trainers/T-001/reservations/C-003` 204; plan T-001 zawiera już tylko S-001; `POST /sessions` → 201 `S-002` | — |
+| Zajęcia w terminie treningu | `POST /classes` Pilates, T-001, 2026-12-10 10:30–11:30 (trening S-002 10:00–11:00) | 409 `Trainer already has a session at this time` | zgodny: 409 `Trainer already has a session at this time` | — |
+| Awaria zależności — tworzenie | `POST /classes` Joga 14:00–15:00 → 201 `C-004`; `Ctrl+C` w Trainer (21:34:48); `POST /classes` Joga 16:00–17:00; `GET /health` Class | 503, zajęcia nie powstają, próba kompensacji; health 200 | zgodny: 201 `C-004`; 503 `Trainer Service is unavailable` (21:34:59); w logu Class `Compensation failed: reservation C-005 of trainer T-001 may still exist`; `GET /health` → 200 | ponowne uruchomienie Trainer |
+| Awaria zależności — odwołanie | `PATCH /classes/C-004/cancel`; `GET /classes/C-004` | 503; zajęcia nadal `scheduled` | zgodny: 503 `Trainer Service is unavailable` (21:35:26); `GET /classes/C-004` → `"status":"scheduled"` | — |
+| Ponowne uruchomienie usługi wywoływanej | uruchomienie Trainer (21:36:53); ponawianie `POST /classes` Joga 16:00–17:00; `PATCH /classes/C-004/cancel` | ponownie 201; odwołanie 200 | zgodny: 201 `C-005` (21:37:33, ok. 40 s po uruchomieniu); odwołanie C-004 → 200 `cancelled` (21:37:43) | — |
 
 #### Przepływ Booking -> Class i Booking -> Membership
 
@@ -290,8 +300,10 @@ Wcześniejsze testy LAB1 i LAB2 wszystkich usług zostały zachowane i przechodz
 - **Niedostępny rejestr w trakcie pracy:** wywołania mogą dalej działać na wcześniej pobranej lokalnej kopii rejestru; zatrzymanie Eureki nie jest tym samym co zatrzymanie usługi. Sprawdzone: po `docker compose stop eureka` przy działających Class i Trainer Service `POST /classes` (T-001, 2026-11-24 09:00–10:00) zwrócił 201 (`C-005`) — Class Service użył zapamiętanej kopii rejestru z adresem Trainer Service. Kontener uruchomiono ponownie przez `docker compose start eureka`..
 - **Wpis po zatrzymaniu usługi:** przy `Ctrl+C` klient wyrejestrowuje instancję, ale panel i kopie rejestru innych klientów aktualizują się z opóźnieniem (w naszej próbie ok. 58 s; w tym czasie panel pokazywał ostrzeżenie trybu self-preservation). Przy nagłej awarii wyrejestrowania nie ma — wpis może zostać do wygaśnięcia dzierżawy, a mechanizm self-preservation może wstrzymać jego usunięcie. W tym czasie wywołanie trafia pod nieczynny adres i kończy się 503.
 - **Ponowne uruchomienie:** po starcie usługi wywoływanej pierwsze żądania mogą jeszcze dać 503, dopóki klient wywołujący nie odświeży lokalnej kopii rejestru.
-- **Sprawdzenie a zapis nie są atomowe:** między odpowiedzią Trainer Service a zapisem zajęć trener może zostać zdezaktywowany (analogicznie karnet w przepływach Trainer -> Membership i Booking -> Membership, a limit miejsc lub status zajęć w Booking -> Class). Zdalne sprawdzenie nie blokuje danych innej usługi.
-- **Cache po stronie usługi docelowej:** `GET /trainers/{id}` i `GET /memberships/{id}` są objęte cache Redis z LAB2. Po udanej zmianie statusu wpis jest unieważniany, ale po nieudanym unieważnieniu usługa wywołująca może przez TTL (60 s) dostać stary status.
+- **Sprawdzenie a zapis nie są atomowe:** w przepływach Trainer -> Membership i Booking -> Membership / Class karnet może zostać zawieszony, a zajęcia odwołane między odpowiedzią a zapisem — zdalne sprawdzenie nie blokuje danych innej usługi. W Class -> Trainer termin jest **rezerwowany** w Trainer Service, a nieudany zapis zajęć odwołuje rezerwację (kompensacja).
+- **Kompensacja przy całkowitej awarii Trainera:** gdy odpowiedź na rezerwację nie dotrze, a `DELETE` też się nie powiedzie (Trainer niedostępny), rezerwacja mogła zostać w Trainer Service bez zajęć — Class Service zapisuje ostrzeżenie w logu. Ponowienie `POST /classes` z tymi samymi danymi dostaje to samo `class_id` (o ile w międzyczasie nie powstały inne zajęcia), a Trainer odpowiada 200 na identyczną rezerwację. Pełne rozwiązanie wymagałoby kolejki zdarzeń (LAB5).
+- **Dane startowe bez rezerwacji:** zajęcia startowe C-001 i C-002 Class Service powstały przed kalendarzem trenera i nie mają rezerwacji w Trainer Service; T-001 ma w danych startowych dostępność tylko 2026-11-16. W scenariuszu dostępność dodano przez API.
+- **Cache po stronie usługi docelowej:** `GET /memberships/{id}` i `GET /classes/{id}` są objęte cache Redis z LAB2. Po udanej zmianie statusu wpis jest unieważniany, ale po nieudanym unieważnieniu usługa wywołująca może przez TTL (60 s) dostać stary status.
 - **Limit miejsc przy równoczesnych zapisach:** Booking Service liczy zajęte miejsca we własnej bazie w chwili zapisu; dwa równoczesne zapisy na ostatnie miejsce mogą oba dostać `confirmed`. Zmiana `capacity` w Class Service nie przesuwa istniejących zapisów.
 - **Brak ponowień i circuit breakera:** zgodnie z zakresem LAB3 każde wywołanie to jedna próba z timeoutem 3 s.
 
@@ -308,6 +320,6 @@ Wykorzystana dokumentacja:
 ### Wkład autorów
 
 - **Dominik:** poprawki po LAB2, rejestracja Membership i Trainer w Eurece, przepływ Trainer -> Membership z testami, scenariusze ręczne przepływu Trainer -> Membership.
-- **Julia:** rejestracja Class Service w Eurece z testem cyklu życia; przepływ Class -> Trainer; scenariusze ręczne przepływu Class -> Trainer; rejestracja Booking Service w Eurece i przepływy Booking -> Class / Booking -> Membership; scenariusze ręczne przepływów Bookingu; dopisanie Bookingu do `start.ps1` (oraz obejście ostrzeżeń Dockera w PowerShell 5.1); README.
+- **Julia:** rejestracja Class Service w Eurece z testem cyklu życia; przepływ Class -> Trainer; scenariusze ręczne przepływu Class -> Trainer; rejestracja Booking Service w Eurece i przepływy Booking -> Class / Booking -> Membership; scenariusze ręczne przepływów Bookingu; dopisanie Bookingu do `start.ps1` (oraz obejście ostrzeżeń Dockera w PowerShell 5.1); README; po uwadze prowadzącego: rezerwacja terminu trenera przy tworzeniu zajęć, zwalnianie przy odwołaniu i kompensacja w Class Service (17 testów), scenariusz kalendarza na żywo.
 
 **Oznaczenie wersji:** etap LAB3 oznaczony tagiem `lab3` na gałęzi `main`.
