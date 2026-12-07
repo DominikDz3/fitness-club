@@ -1,0 +1,45 @@
+server:
+  address: ${SERVER_ADDRESS:127.0.0.1}
+  port: ${GATEWAY_PORT:8080}
+
+spring:
+  application:
+    name: api-gateway
+  cloud:
+    gateway:
+      server:
+        webflux:
+          discovery:
+            locator:
+              enabled: false
+          httpclient:
+            connect-timeout: 1000
+            response-timeout: 5s
+          default-filters:
+            - AddResponseHeader=X-Gateway, lab4
+          routes:
+            - id: memberships
+              uri: lb://MEMBERSHIP-SERVICE
+              predicates:
+                - Path=/api/memberships,/api/memberships/**
+              filters:
+                - StripPrefix=1
+            - id: trainers
+              uri: lb://TRAINER-SERVICE
+              predicates:
+                - Path=/api/trainers,/api/trainers/*,/api/trainers/*/status,/api/trainers/*/availability,/api/trainers/*/schedule
+              filters:
+                - StripPrefix=1
+            - id: sessions
+              uri: lb://TRAINER-SERVICE
+              predicates:
+                - Path=/api/sessions,/api/sessions/**
+              filters:
+                - StripPrefix=1
+
+eureka:
+  client:
+    register-with-eureka: false
+    fetch-registry: true
+    service-url:
+      defaultZone: ${GATEWAY_EUREKA_URL:http://127.0.0.1:8761/eureka/}
