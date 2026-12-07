@@ -68,7 +68,7 @@ Konfiguracja instancji (zmienne środowiskowe, każda usługa w osobnym terminal
 | `SERVICE_PORT` | `8101` | `8102` | `8103` | `8104` | port zgłaszany do rejestru — musi być równy `uvicorn --port` |
 | `INSTANCE_IP` | `127.0.0.1` | `127.0.0.1` | `127.0.0.1` | `127.0.0.1` | adres osiągalny dla innych usług (domyślny) |
 | `INSTANCE_HOST` | `localhost` | `localhost` | `localhost` | `localhost` | nazwa hosta w zgłoszeniu (domyślna) |
-| `CACHE_PREFIX` | `lab2:album123456:membership-service` | `lab2:album123456:trainer-service` | `lab2:album123456:class-service` | `lab2:album123456:booking-service` | prefiks kluczy Redis (LAB2) |
+| `CACHE_PREFIX` | `lab2:fitness-club:membership-service` | `lab2:fitness-club:trainer-service` | `lab2:fitness-club:class-service` | `lab2:fitness-club:booking-service` | prefiks kluczy Redis (LAB2) |
 
 Wszystkie usługi czytają te same nazwy zmiennych, dlatego **każdą usługę uruchamiamy w osobnym terminalu** — inaczej usługa mogłaby zarejestrować się pod nazwą lub portem innej usługi. Nie ma sekretów; wszystkie adresy są lokalne.
 
@@ -91,28 +91,28 @@ docker compose up --build -d eureka        # pierwszy raz kilka minut
 $env:EUREKA_SERVER_URL = 'http://127.0.0.1:8761'
 $env:SERVICE_NAME = 'MEMBERSHIP-SERVICE'
 $env:SERVICE_PORT = '8101'
-$env:CACHE_PREFIX = 'lab2:album123456:membership-service'
+$env:CACHE_PREFIX = 'lab2:fitness-club:membership-service'
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8101
 
 # Terminal 3 — Trainer Service (w katalogu trainer-service)
 $env:EUREKA_SERVER_URL = 'http://127.0.0.1:8761'
 $env:SERVICE_NAME = 'TRAINER-SERVICE'
 $env:SERVICE_PORT = '8102'
-$env:CACHE_PREFIX = 'lab2:album123456:trainer-service'
+$env:CACHE_PREFIX = 'lab2:fitness-club:trainer-service'
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8102
 
 # Terminal 4 — Class Service (w katalogu class-service)
 $env:EUREKA_SERVER_URL = 'http://127.0.0.1:8761'
 $env:SERVICE_NAME = 'CLASS-SERVICE'
 $env:SERVICE_PORT = '8103'
-$env:CACHE_PREFIX = 'lab2:album123456:class-service'
+$env:CACHE_PREFIX = 'lab2:fitness-club:class-service'
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8103
 
 # Terminal 5 — Booking Service (w katalogu booking-service)
 $env:EUREKA_SERVER_URL = 'http://127.0.0.1:8761'
 $env:SERVICE_NAME = 'BOOKING-SERVICE'
 $env:SERVICE_PORT = '8104'
-$env:CACHE_PREFIX = 'lab2:album123456:booking-service'
+$env:CACHE_PREFIX = 'lab2:fitness-club:booking-service'
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8104
 ```
 
@@ -238,7 +238,7 @@ Ręczne próby na prawdziwej Eurece (Docker Compose), Redis 7 w Dockerze, usług
 |-----------------------------------------|-------------------------------------------------------------------------------------------------|-------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------------------------------|
 | Odnajdywanie                            | wszystkie usługi `UP`; `POST /sessions` dla T-001, karnet `M-001`, termin w bloku dostępności   | 201, sesja zapisana                                               | zgodny: 201, `S-002`, T-001, M-001, 2026-11-16 10:00–11:00, `scheduled`                                                                                                            | usunięcie `trainer.db`          |
 | Brak zasobu                             | `POST /sessions` z `membership_id` `M-999`                                                      | 404 `Membership not found`, sesja nie powstaje                    | zgodny: 404; liczba sesji bez zmian (2); treść `detail` sprawdza test `test_unknown_membership_returns_404_and_no_session`                                                         | —                               |
-| Reguła zależna od danych innej usługi   | `POST /sessions` z karnetem `M-002` (`suspended`)                                               | 409 `Membership is not active (status 'suspended')`               | zgodny: `GET /memberships/M-002 → expired`; `POST /sessions → 409`; liczba sesji bez zmian (2); treść `detail` sprawdza test `test_suspended_membership_returns_409_and_no_session` | —                               |
+| Reguła zależna od danych innej usługi   | `POST /sessions` z karnetem `M-002` (ważny do 2026-11-30, w dniu próby `expired`)                                               | 409 `Membership is not active (status 'expired')`               | zgodny: `GET /memberships/M-002 → expired`; `POST /sessions → 409`; liczba sesji bez zmian (2); treść `detail` sprawdza test `test_suspended_membership_returns_409_and_no_session` | —                               |
 | Awaria zależności                       | `Ctrl+C` tylko w Membership Service; ponowienie `POST /sessions`; `GET /health` Trainer Service | 503 `Membership Service is unavailable`; health Trainer nadal 200 | zgodny: 503; GET /health Trainer → 200 {"status":"ok","service":"trainer-service"}; liczba sesji bez zmian (2)                                                                     | ponowne uruchomienie Membership |
 | Ponowne uruchomienie usługi wywoływanej | uruchomienie Membership, oczekiwanie na odświeżenie rejestru, ponowienie żądania                | ponownie 201                                                      | zgodny: od startu Membership żądanie ponawiane co 5 s - 503 do 52 s, 201 (`S-003`) po ok. 58 s (odświeżenie rejestru w Eurece i w kliencie Trainer Service)                          | —                               |
 

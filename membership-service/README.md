@@ -24,7 +24,7 @@ docker exec lab2-redis redis-cli ping
 Uruchomienie usługi:
 
 ```powershell
-$env:CACHE_PREFIX = 'lab2:albumNUMER:membership-service'   # własny numer albumu
+$env:CACHE_PREFIX = 'lab2:fitness-club:membership-service'
 $env:CACHE_TTL_SECONDS = '60'
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8101
 ```
@@ -315,7 +315,7 @@ Dane są przechowywane w pamięci procesu **(stan LAB1 — od LAB2 dane są w SQ
 - **Nowe id:** największy numer w bazie + 1 (zamiast licznika w pamięci, który po restarcie zaczynałby od nowa).
 - **Odczyt objęty cache:** `GET /memberships/{membership_id}` — najczęstszy odczyt (sprawdzenie karnetu przez recepcję i w przyszłości przez Booking Service). Lista nie jest cache’owana (wymagałaby unieważniania przy każdej zmianie dowolnego karnetu).
 - **Dopuszczalna nieaktualność:** przy poprawnym unieważnieniu — brak (wpis jest usuwany po każdej zmianie). Przy nieudanym unieważnieniu stara wartość może być zwracana maksymalnie przez TTL (60 s). Dla podglądu karnetu to akceptowalne; decyzja o zapisie na zajęcia w Booking Service nie powinna jednak opierać się wyłącznie na kopii z cache.
-- **Prefiks, klucz, TTL, unieważnianie:** klucz `{CACHE_PREFIX}:membership:{id}`, np. `lab2:albumNUMER:membership-service:membership:M-001`; TTL 60 s (`CACHE_TTL_SECONDS`); po udanym `suspend` i `resume` — najpierw commit w bazie, potem `DEL` klucza. `POST` nie unieważnia cache, bo tworzy nowe `id`, a odpowiedzi 404 nie są cache’owane.
+- **Prefiks, klucz, TTL, unieważnianie:** klucz `{CACHE_PREFIX}:membership:{id}`, np. `lab2:fitness-club:membership-service:membership:M-001`; TTL 60 s (`CACHE_TTL_SECONDS`); po udanym `suspend` i `resume` — najpierw commit w bazie, potem `DEL` klucza. `POST` nie unieważnia cache, bo tworzy nowe `id`, a odpowiedzi 404 nie są cache’owane.
 - **Awarie Redis:** `JsonCache` ma timeout 0,3 s i brak ponowień. Błąd `GET` → odczyt z bazy (`X-Cache: BYPASS`); błąd `SET` → odpowiedź z bazy oznaczona `BYPASS`; błąd `DEL` → zmiana w bazie pozostaje zatwierdzona, w logu pojawia się ostrzeżenie `Invalidation failed; old value may survive until TTL`.
 
 ### 8.2. Testy automatyczne

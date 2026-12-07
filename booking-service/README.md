@@ -302,7 +302,7 @@ Autorzy i wkład:
   Indeks częściowy sprawia, że regułę „jeden aktywny zapis członka na te same zajęcia” pilnuje także baza — nawet gdy dwa równoległe żądania miną sprawdzenie w kodzie, drugi zapis zostanie odrzucony. Zapisy `cancelled` i `attended` nie są nim objęte, więc po rezygnacji można zapisać się ponownie. Na `409` zamieniane jest tylko naruszenie unikalności (`_unique_guard` w `repository.py`: indeks częściowy -> „Member already has an active booking for this class”, klucz główny -> „Booking with this id already exists”); inne błędy bazy, np. `CHECK`, nie są maskowane jako konflikt.
 - **Zachowana reguła biznesowa, operacja dozwolona i odrzucona:** lista rezerwowa i awans. Dozwolone: `PATCH /bookings/B-001/cancel` -> 200, B-001 `cancelled`, B-002 awansuje na `confirmed`. Odrzucone: `PATCH /bookings/B-003/attend` (zapis `waitlisted`) -> 409 `Cannot change booking status from 'waitlisted' to 'attended'`; `POST /bookings` C-001/M-002 -> 409 `Member already has an active booking for this class`. Rezygnacja i awans to dwie zmiany w jednej transakcji `with sessions.begin()` — albo zapiszą się obie, albo żadna.
 - **Odczyt objęty cache, uzasadnienie, dopuszczalna nieaktualność:** `GET /bookings/{booking_id}` — członek i recepcja często sprawdzają „czy mam miejsce”, a pojedynczy zapis zmienia się rzadko (rezygnacja, obecność, awans). Lista zapisów, filtry i lista rezerwowa nie są cache'owane: zmieniają się przy każdym zapisie i to na nich opiera się reguła kolejki, więc zawsze są czytane z bazy. Przy udanym unieważnieniu nieaktualność nie występuje; po nieudanym `DEL` stary status zapisu może być widoczny do końca TTL (60 s) — dopuszczalne dla podglądu, bo decyzje (awans, duplikat, przejścia) zapadają w bazie.
-- **Prefiks, klucz, TTL, unieważnianie po zapisie:** klucz `{CACHE_PREFIX}:booking:{id}`, np. `lab2:131428:booking-service:booking:B-001`; TTL 60 s (`CACHE_TTL_SECONDS`). Po udanym `cancel` unieważniane są **dwa** klucze: odwołanego zapisu i zapisu, który awansował z listy rezerwowej (inaczej awansowana osoba widziałaby w cache nadal `waitlisted`). Po `attend` — klucz tego zapisu. Kolejność: najpierw commit w bazie, potem `DEL`. `POST /bookings` nie unieważnia cache (nowe `id`), a 404 nie trafia do cache. Adapter: timeout 0,3 s bez ponowień; błąd `GET`/`SET` -> odpowiedź z bazy z `X-Cache: BYPASS`; błąd `DEL` -> zmiana w bazie zostaje, w logu `Invalidation failed; old value may survive until TTL`.
+- **Prefiks, klucz, TTL, unieważnianie po zapisie:** klucz `{CACHE_PREFIX}:booking:{id}`, np. `lab2:fitness-club:booking-service:booking:B-001`; TTL 60 s (`CACHE_TTL_SECONDS`). Po udanym `cancel` unieważniane są **dwa** klucze: odwołanego zapisu i zapisu, który awansował z listy rezerwowej (inaczej awansowana osoba widziałaby w cache nadal `waitlisted`). Po `attend` — klucz tego zapisu. Kolejność: najpierw commit w bazie, potem `DEL`. `POST /bookings` nie unieważnia cache (nowe `id`), a 404 nie trafia do cache. Adapter: timeout 0,3 s bez ponowień; błąd `GET`/`SET` -> odpowiedź z bazy z `X-Cache: BYPASS`; błąd `DEL` -> zmiana w bazie zostaje, w logu `Invalidation failed; old value may survive until TTL`.
 ## Uruchomienie
  
 Wymagania: Python 3.12+, PowerShell, Docker Desktop (Redis 7, tylko do ręcznych scenariuszy). Testy nie wymagają Redis ani Dockera. Bez sekretów — wszystkie adresy są lokalne.
@@ -316,7 +316,7 @@ python -m venv .venv
 docker run --name lab2-redis -p 127.0.0.1:6379:6379 -d redis:7-alpine   # później: docker start lab2-redis
 docker exec lab2-redis redis-cli ping                                    # PONG
  
-$env:CACHE_PREFIX = 'lab2:131428:booking-service'
+$env:CACHE_PREFIX = 'lab2:fitness-club:booking-service'
 $env:CACHE_TTL_SECONDS = '60'
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8104
 ```
@@ -332,17 +332,17 @@ Port API: 8104. Schemat tworzy `Base.metadata.create_all()` w `lifespan` przy st
  
 ## Dowody
  
-Scenariusze z rzeczywistym Redis wykonuje skrypt `manual-redis-booking.ps1` (w katalogu `booking-service`: `powershell -ExecutionPolicy Bypass -File .\manual-redis-booking.ps1`): uruchamia Redis i usługę na świeżej bazie, wysyła żądania, odczytuje `TTL` / `EXISTS` przez `redis-cli` i zatrzymuje usługę. W ostatnim scenariuszu przełącza `REDIS_URL` na nieużywany port 9999 (odłączenie klienta), a potem przywraca poprawny adres.
+Scenariusze z rzeczywistym Redis wykonano ręcznie: Redis 7 w Dockerze (`lab2-redis`), usługa na 8104 na świeżej bazie, żądania HTTP przez `Invoke-WebRequest`, `TTL` i `EXISTS` przez `docker exec lab2-redis redis-cli`. Awarię Redis symuluje `docker stop lab2-redis`, a odłączenie klienta — restart usługi z `REDIS_URL=redis://127.0.0.1:9999/0`. Dokładne żądania są w kolumnie „Stan początkowy i żądanie”.
  
 | Scenariusz | Stan początkowy i żądanie | Oczekiwany wynik | Wynik rzeczywisty | Reset |
 |---|---|---|---|---|
 | Zapis i odczyt po restarcie bez cache | pusta baza; start z `REDIS_URL=redis://127.0.0.1:9999/0`; `POST /bookings` C-003/M-001, `PATCH /bookings/B-001/cancel`, `Ctrl+C`, ponowny start, `GET /bookings`, `GET /classes/C-001/waitlist` | po restarcie B-005 istnieje, B-001 `cancelled`, B-002 `confirmed` (awans przetrwał), na liście rezerwowej C-001 tylko B-003 | zgodny: 201 `B-005` `confirmed`; 200 B-001 `cancelled`; po restarcie 5 zapisów, B-002 `confirmed`, lista rezerwowa C-001 = [B-003]; odczyt B-001 z `x-cache: BYPASS` | usunięcie `booking.db` |
 | Reguła: sukces i odrzucenie bez zmiany | dane początkowe; `PATCH /bookings/B-001/cancel`; `PATCH /bookings/B-003/attend`; `POST /bookings` C-001/M-002; `POST` z `class_id` `X-1` | 200 + awans B-002; 409; 409; 422; po odrzuceniach brak zmian | zgodny: 200; 409 `Cannot change booking status from 'waitlisted' to 'attended'`; 409 `Member already has an active booking for this class`; 422 `string_pattern_mismatch` dla `class_id`; lista zapisów bez nowych pozycji | usunięcie `booking.db` |
-| MISS -> HIT, liczba odczytów bazy | pusty cache; 2× `GET /bookings/B-001`; `redis-cli TTL $key` | MISS, HIT, ta sama treść; TTL ≤ 60; baza czytana raz | *do uzupełnienia — `manual-redis-booking.ps1`, krok 1.* Liczbę odczytów bazy potwierdza test `test_miss_then_hit_reads_database_once` | `redis-cli DEL $key` |
-| Wygaśnięcie TTL | B-001 w cache; odczekanie 65 s; `TTL $key`; GET | TTL = -2; GET -> MISS | *do uzupełnienia — krok 2* | samoczynnie |
-| Zmiana i unieważnienie | B-002 `waitlisted` w cache (MISS, HIT); `PATCH /bookings/B-001/cancel`; `EXISTS` dla B-001 i B-002; `GET /bookings/B-002` | 200; EXISTS B-001 = 0 i B-002 = 0; GET B-002 -> MISS, `confirmed` | *do uzupełnienia — krok 3* | usunięcie `booking.db` |
-| Awaria GET, SET, DELETE cache | `docker stop lab2-redis`; `GET /bookings/B-003`; `POST /bookings` C-003/M-002; `docker start lab2-redis`; GET; potem (krok 5) `PATCH /bookings/B-002/cancel` przy odłączonym Redis | GET -> 200 `BYPASS`; POST -> 201; zapisy działają; ostrzeżenia w logu; brak 500 | *do uzupełnienia — kroki 4 i 5.* Awarię samego `SET` sprawdza test `test_cache_set_failure_returns_database_value_as_bypass` | `docker start lab2-redis` |
-| Przywrócenie Redis, możliwa stara wartość | TTL 300; `GET /bookings/B-003` (`waitlisted` w cache); restart z `REDIS_URL` na port 9999; `PATCH /bookings/B-002/cancel` (B-003 awansuje w bazie, `DEL` nieudany); restart z poprawnym adresem; GET B-003; `TTL`; `DEL`; GET | po przywróceniu HIT ze starym `waitlisted` (w bazie `confirmed`) aż do `DEL` lub końca TTL; po `DEL` -> MISS, `confirmed` | *do uzupełnienia — krok 5* | `redis-cli DEL $key` |
+| MISS -> HIT, liczba odczytów bazy | pusty cache; 2× `GET /bookings/B-001`; `redis-cli TTL $key` | MISS, HIT, ta sama treść; TTL ≤ 60; baza czytana raz | zgodny: 200 `MISS`, 200 `HIT`, ta sama treść (B-001 `confirmed`); `TTL` = 60. Liczbę odczytów bazy potwierdza test `test_miss_then_hit_reads_database_once` | `redis-cli DEL $key` |
+| Wygaśnięcie TTL | B-001 w cache; odczekanie 65 s; `TTL $key`; GET | TTL = -2; GET -> MISS | zgodny: po 65 s `TTL` = -2; GET → 200 `MISS` | samoczynnie |
+| Zmiana i unieważnienie | B-002 `waitlisted` w cache (MISS, HIT); `PATCH /bookings/B-001/cancel`; `EXISTS` dla B-001 i B-002; `GET /bookings/B-002` | 200; EXISTS B-001 = 0 i B-002 = 0; GET B-002 -> MISS, `confirmed` | zgodny: B-002 `MISS`, `HIT` (`waitlisted`); PATCH → 200 B-001 `cancelled`; `EXISTS` B-001 = 0, B-002 = 0; GET B-002 → 200 `MISS`, `confirmed` | usunięcie `booking.db` |
+| Awaria GET, SET, DELETE cache | `docker stop lab2-redis`; `GET /bookings/B-003`; `POST /bookings` C-003/M-002; `docker start lab2-redis`; GET; potem (krok 5) `PATCH /bookings/B-002/cancel` przy odłączonym Redis | GET -> 200 `BYPASS`; POST -> 201; zapisy działają; ostrzeżenia w logu; brak 500 | zgodny: GET B-003 → 200 `BYPASS`; POST → 201 `B-005` `confirmed`; po `docker start` GET B-003 → 200 `MISS`; PATCH B-002 bez Redis → 200 `cancelled`; w logu `Cache unavailable; reading database` i `Invalidation failed; old value may survive until TTL`; brak 500. Awarię samego `SET` sprawdza test `test_cache_set_failure_returns_database_value_as_bypass` | `docker start lab2-redis` |
+| Przywrócenie Redis, możliwa stara wartość | TTL 300; `GET /bookings/B-003` (`waitlisted` w cache); restart z `REDIS_URL` na port 9999; `PATCH /bookings/B-002/cancel` (B-003 awansuje w bazie, `DEL` nieudany); restart z poprawnym adresem; GET B-003; `TTL`; `DEL`; GET | po przywróceniu HIT ze starym `waitlisted` (w bazie `confirmed`) aż do `DEL` lub końca TTL; po `DEL` -> MISS, `confirmed` | zgodny: GET B-003 → `MISS` `waitlisted`, `TTL` = 300; PATCH B-002 → 200 (B-003 awansuje w bazie, `DEL` nieudany); po przywróceniu GET B-003 → `HIT` ze starym `waitlisted`, `TTL` = 292; `DEL` = 1; GET → `MISS`, `confirmed` | `redis-cli DEL $key` |
  
 **Testy automatyczne** (zamiennik `MemoryRedis`, baza w `tmp_path`, bez Dockera) — `.\.venv\Scripts\python.exe -m pytest -q`: `27 passed`.
  
@@ -392,7 +392,7 @@ Ograniczenia:
 | [SQLAlchemy — SQLite dialect: Partial Indexes](https://docs.sqlalchemy.org/en/20/dialects/sqlite.html#partial-indexes) | reguła „jeden aktywny zapis” chroniona tylko w kodzie przepuszcza równoległe żądania | `Index(..., unique=True, sqlite_where=text("status IN ('confirmed', 'waitlisted')"))` w `db_models.py` i mapowanie błędu w `_unique_guard` | `test_database_rejects_second_active_booking`; ręcznie: 409 przy drugim zapisie C-001/M-002 |
  
 - **Wkład:** Dominik - cały etap LAB2 (sekcja 7 zawiera podział całej usługi).
-- **AI:** Claude (Anthropic) - szkic kodu i testów LAB2; `database.py` i `cache.py` z paczki LAB2 bez zmian. Weryfikacja: `pytest -q` (`27 passed`), uruchomienie usługi z restartem, scenariusze z Redis (`manual-redis-booking.ps1`).
+- **AI:** Claude (Anthropic) - szkic kodu i testów LAB2; `database.py` i `cache.py` z paczki LAB2 bez zmian. Weryfikacja: `pytest -q` (`27 passed`), uruchomienie usługi z restartem, scenariusze z Redis.
 - **Kolejny etap:** LAB3 — rejestracja w Eurece jako `BOOKING-SERVICE` (8104); przy `POST /bookings` odnajdywanie `CLASS-SERVICE` (zajęcia `scheduled`, limit miejsc decyduje `confirmed`/`waitlisted`) i `MEMBERSHIP-SERVICE` (karnet aktywny, nie `gym_only`) po nazwie logicznej, z mapowaniem 404/409/502/503.
 
 # Etap LAB3 — rejestracja w Eurece i wywołania Class Service oraz Membership Service
@@ -426,7 +426,7 @@ Przy każdym błędzie zależności zapis nie powstaje. Pozostałe endpointy, ba
 $env:EUREKA_SERVER_URL = 'http://127.0.0.1:8761'
 $env:SERVICE_NAME = 'BOOKING-SERVICE'
 $env:SERVICE_PORT = '8104'
-$env:CACHE_PREFIX = 'lab2:album123456:booking-service'
+$env:CACHE_PREFIX = 'lab2:fitness-club:booking-service'
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8104
 ```
 
