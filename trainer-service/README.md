@@ -21,16 +21,17 @@ W drugim terminalu: `Invoke-RestMethod http://localhost:8102/health`. Dokumentac
 Członkowie klubu chcą umawiać treningi personalne, a trenerzy pracują w różnych godzinach. Bez jednego miejsca z grafikiem trenerów dochodzi do podwójnych rezerwacji tego samego trenera, umawiania treningów poza godzinami jego pracy i przypisywania zajęć trenerom, którzy już nie pracują w klubie.
 
 ### 1.2. Użytkownicy
-Trener (zgłasza bloki dostępności), recepcja i członek klubu (umawiają i odwołują treningi personalne), manager (dodaje trenerów, aktywuje i dezaktywuje ich), inne usługi systemu (Class Service sprawdza trenera przy planowaniu zajęć grupowych).
+Trener (zgłasza bloki dostępności), recepcja i członek klubu (umawiają i odwołują treningi personalne), manager (dodaje trenerów, aktywuje i dezaktywuje ich), inne usługi systemu (Class Service rezerwuje termin trenera przy planowaniu zajęć grupowych).
 
 ### 1.3. Usługa odpowiada za
 - dane trenerów i ich status (`active` / `inactive`),
 - bloki dostępności trenerów (kiedy trener może pracować),
 - treningi personalne: termin, trener, karnet członka, status.
+- cały kalendarz trenera: rezerwacje terminu pod zajęcia grupowe, tak żeby trener nie miał w tym samym czasie zajęć i treningu personalnego.
 
 ### 1.4. Usługa nie odpowiada za
 - karnety i ich ważność (Membership Service - przechowujemy tylko `membership_id`),
-- zajęcia grupowe i zapisy na nie (Class Service, Booking Service),
+- zajęcia grupowe (nazwa, limit miejsc, status) i zapisy na nie (Class Service, Booking Service) - Trainer Service zna tylko class_id i termin zajęć,
 - płatności i dane osobowe członków.
 
 ### 1.5. Pojęcia domenowe
@@ -38,6 +39,8 @@ Trener (zgłasza bloki dostępności), recepcja i członek klubu (umawiają i od
 - **Blok dostępności** - przedział czasu (do 12 h), w którym trener może prowadzić treningi, bloki jednego trenera się nie nakładają.
 - **Trening personalny (sesja)** - spotkanie trenera z członkiem trwające 30–120 min, mieszczące się w jednym bloku dostępności.
 - **Kolizja** - dwa przedziały czasu nakładające się choć o minutę; przedziały stykające się końcami (10:00–11:00 i 11:00–12:00) nie kolidują.
+- **Rezerwacja pod zajęcia** - termin trenera zajęty przez zajęcia grupowe class_id; jedne zajęcia mają jedną rezerwację.
+- **Kalendarz trenera** - zaplanowane treningi personalne i rezerwacje pod zajęcia; żadne dwa wpisy się nie nakładają.
 - **Czas lokalny klubu** - wszystkie daty bez strefy czasowej, np. `2026-11-16T09:00:00`.
 
 | Planowana usługa                                                  | Odpowiedzialność                          | Własne dane                                       | Operacje                                                                                                                | Potrzebne informacje od innej usługi                                            |
@@ -46,7 +49,7 @@ Trener (zgłasza bloki dostępności), recepcja i członek klubu (umawiają i od
 | Druga - implementowana teraz: **Trainer Service** (port 8102)     | trenerzy, dostępność, treningi personalne | trenerzy, bloki dostępności, sesje                | lista i szczegóły trenera, dodanie trenera, zmiana statusu, dodanie i lista bloków, umówienie, odczyt i odwołanie sesji | w LAB3: czy karnet `membership_id` istnieje i jest aktywny (Membership Service) |
 
 ### 1.6. Granice i właściciele danych
-Tabele `trainers`, `availability_blocks` i `training_sessions` zapisuje wyłącznie Trainer Service. Status trenera zmienia manager, bloki dostępności trener, sesje recepcja lub członek. Karnet należy do Membership Service - Trainer Service zapisuje tylko jego identyfikator, bez klucza obcego, bo nie ma dostępu do bazy innej usługi. Podział wynika z odpowiedzialności: Membership odpowiada na pytanie *czy członek ma prawo korzystać z klubu*, Trainer Service - *czy trener ma wolny termin*.
+Tabele `trainers`, `availability_blocks`, `training_sessions` i `class_reservations` zapisuje wyłącznie Trainer Service (rezerwacje na zlecenie Class Service przez API). Status trenera zmienia manager, bloki dostępności trener, sesje recepcja lub członek. Karnet należy do Membership Service - Trainer Service zapisuje tylko jego identyfikator, bez klucza obcego, bo nie ma dostępu do bazy innej usługi. Podział wynika z odpowiedzialności: Membership odpowiada na pytanie *czy członek ma prawo korzystać z klubu*, Trainer Service - *czy trener ma wolny termin*.
 
 ### 1.7. Przyszłe wywołanie HTTP (LAB3, przez Eurekę)
 - nadawca: Trainer Service, odbiorca: Membership Service (nazwa logiczna `MEMBERSHIP-SERVICE`),
@@ -62,6 +65,15 @@ Tabele `trainers`, `availability_blocks` i `training_sessions` zapisuje wyłącz
 - inny błąd HTTP Membership -> 502, brak połączenia lub timeout 3 s → 503. W obu przypadkach sesja nie powstaje.
 
 Na LAB2 sprawdzany jest tylko format `membership_id` (`M-` i co najmniej trzy cyfry).
+
+### 1.8. Kontrakt dla Class Service - rezerwacja terminu trenera
+Trainer Service jest właścicielem kalendarza trenera, więc o tym, czy trener może poprowadzić zajęcia w danym terminie.
+- nadawca: Class Service, odbiorca: `TRAINER-SERVICE` (Eureka),
+- przy `POST /classes`: Class Service nadaje `class_id`, potem `POST /trainers/{trainer_id}/reservations` z `{"class_id": "C-003", "starts_at": "...", "ends_at": "..."}`, a dopiero po 201/200 zapisuje zajęcia,
+  - 201 - termin zarezerwowany; 200 - ta sama rezerwacja już istnieje (ponowione żądanie, np. po timeoucie),
+  - 404 - trener nie istnieje; 409 - trener nieaktywny, termin poza dostępnością, kolizja z treningiem lub innymi zajęciami albo `class_id` ma już inną rezerwację; 422 - złe dane,
+- gdy zapis zajęć w Class Service się nie uda albo odpowiedź na rezerwację nie dotrze (timeout) - kompensacja `DELETE /trainers/{trainer_id}/reservations/{class_id}`,
+- przy odwołaniu zajęć - ten sam `DELETE`; zawsze 204, także gdy rezerwacji już nie ma, więc można go bezpiecznie ponawiać,
 
 ## 2. Model i reguła biznesowa
 
@@ -88,34 +100,40 @@ Dane początkowe (wstawiane tylko do pustej bazy):
 - `A-001` - T-001, 2026-11-16 08:00–12:00; `A-002` - T-001, 2026-11-16 16:00–20:00,
 - `S-001` - T-001, karnet M-001, 2026-11-16 09:00–10:00, `scheduled`.
 
-**Reguła biznesowa — termin treningu personalnego:** sesja musi mieścić się w całości w jednym bloku dostępności trenera i nie może nakładać się na inną zaplanowaną sesję tego trenera. Odwołana sesja zwalnia termin.
+**Reguła biznesowa — kalendarz trenera:** trening personalny i zajęcia grupowe muszą mieścić się w całości w jednym bloku dostępności trenera i nie mogą nakładać się na żaden inny wpis jego kalendarza (zaplanowaną sesję ani rezerwację pod zajęcia). Odwołana sesja i zwolniona rezerwacja zwalniają termin.
 - dozwolone: `POST /sessions` dla T-001, 10:00–11:00 → 201 (mieści się w A-001, nie koliduje z S-001),
 - niedozwolone: 11:30–12:30 → 409 „Session is outside trainer availability” (A-001 kończy się o 12:00),
-- niedozwolone: 09:30–10:30 → 409 „Trainer already has a session at this time” (koliduje z S-001).
+- niedozwolone: 09:30–10:30 → 409 „Trainer already has a session at this time” (koliduje z S-001),
+- niedozwolone: po rezerwacji zajęć `C-010` 17:00–18:00 sesja 17:30–18:30 → 409 „Trainer leads a group class at this time”.
 
 Pozostałe reguły:
 - bloki dostępności trenera nie nakładają się -> 409,
 - nieaktywny trener nie dostaje nowych bloków ani sesji -> 409,
-- trenera z zaplanowanymi sesjami nie można dezaktywować -> 409 (najpierw trzeba odwołać sesje),
+- trenera z zaplanowanymi sesjami albo rezerwacjami pod zajęcia nie można dezaktywować -> 409 (najpierw trzeba odwołać sesje i zajęcia),
+- ponowienie rezerwacji z tymi samymi danymi nie tworzy duplikatu (200), z innymi danymi -> 409.
 - odwołać można tylko sesję `scheduled` -> inaczej 409.
+ 
 
 Wszystkie warunki są sprawdzane w jednej transakcji przed zapisem; wyjątek powoduje rollback, więc odrzucona operacja nie zmienia danych.
 
 ## 3. Kontrakt API
 
-| Metoda | Ścieżka                               | Znaczenie                                     | Sukces           | Błędy         |
-|--------|---------------------------------------|-----------------------------------------------|------------------|---------------|
-| GET    | `/health`                             | Status i nazwa usługi                         | 200              | -             |
-| GET    | `/trainers`                           | Lista trenerów                                | 200              | -             |
-| GET    | `/trainers/{trainer_id}`              | Szczegóły trenera (cache, nagłówek `X-Cache`) | 200              | 404           |
-| POST   | `/trainers`                           | Dodanie trenera                               | 201              | 422           |
-| PATCH  | `/trainers/{trainer_id}/status`       | Aktywacja / dezaktywacja                      | 200              | 404, 409, 422 |
-| GET    | `/trainers/{trainer_id}/availability` | Bloki dostępności trenera                     | 200 (także `[]`) | 404           |
-| POST   | `/trainers/{trainer_id}/availability` | Dodanie bloku dostępności                     | 201              | 404, 409, 422 |
-| GET    | `/sessions`                           | Lista treningów personalnych                  | 200              | -             |
-| GET    | `/sessions/{session_id}`              | Szczegóły treningu                            | 200              | 404           |
-| POST   | `/sessions`                           | Umówienie treningu                            | 201              | 404, 409, 422 |
-| PATCH  | `/sessions/{session_id}/cancel`       | Odwołanie treningu                            | 200              | 404, 409      |
+| Metoda | Ścieżka                                          | Znaczenie                                            | Sukces                | Błędy         |
+|--------|--------------------------------------------------|------------------------------------------------------|-----------------------|---------------|
+| GET    | `/health`                                        | Status i nazwa usługi                                | 200                   | -             |
+| GET    | `/trainers`                                      | Lista trenerów                                       | 200                   | -             |
+| GET    | `/trainers/{trainer_id}`                         | Szczegóły trenera (cache, nagłówek `X-Cache`)        | 200                   | 404           |
+| POST   | `/trainers`                                      | Dodanie trenera                                      | 201                   | 422           |
+| PATCH  | `/trainers/{trainer_id}/status`                  | Aktywacja / dezaktywacja                             | 200                   | 404, 409, 422 |
+| GET    | `/trainers/{trainer_id}/availability`            | Bloki dostępności trenera                            | 200 (także `[]`)      | 404           |
+| POST   | `/trainers/{trainer_id}/availability`            | Dodanie bloku dostępności                            | 201                   | 404, 409, 422 |
+| POST   | `/trainers/{trainer_id}/reservations`            | Rezerwacja terminu pod zajęcia (Class Service)       | 201 (ponowienie: 200) | 404, 409, 422 |
+| DELETE | `/trainers/{trainer_id}/reservations/{class_id}` | Zwolnienie rezerwacji (odwołanie zajęć, kompensacja) | 204 (także gdy brak)  | -             |
+| GET    | `/trainers/{trainer_id}/schedule`                | Kalendarz trenera: sesje i zajęcia w kolejności      | 200 (także `[]`)      | 404           |
+| GET    | `/sessions`                                      | Lista treningów personalnych                         | 200                   | -             |
+| GET    | `/sessions/{session_id}`                         | Szczegóły treningu                                   | 200                   | 404           |
+| POST   | `/sessions`                                      | Umówienie treningu                                   | 201                   | 404, 409, 422 |
+| PATCH  | `/sessions/{session_id}/cancel`                  | Odwołanie treningu                                   | 200                   | 404, 409      |
 
 Pola żądań:
 - `POST /trainers` - `name` (`str`, 1–100), `specialization` (`str`, 1–50).
@@ -123,6 +141,7 @@ Pola żądań:
 - `POST /trainers/{id}/availability` - `starts_at`, `ends_at` (data i godzina bez strefy, maks. 12 h).
 - `POST /sessions` - `trainer_id` (`str`), `membership_id` (`M-` + cyfry), `starts_at`, `ends_at` (30–120 min).
 - `PATCH /sessions/{id}/cancel` - bez body.
+- `POST /trainers/{id}/reservations` - `class_id` (`C-` + cyfry), `starts_at`, `ends_at`.
 
 `GET /trainers/T-001` -> 200, nagłówek `x-cache: MISS` / `HIT` / `BYPASS`
 ```json
@@ -149,6 +168,19 @@ Pola żądań:
 ```
 
 `PATCH /sessions/S-001/cancel` -> 200, w odpowiedzi `"status": "cancelled"`.
+
+`POST /trainers/T-001/reservations` z `{"class_id": "C-010", "starts_at": "2026-11-16T17:00:00", "ends_at": "2026-11-16T18:00:00"}` -> 201 (to samo żądanie ponownie -> 200, ta sama treść)
+```json
+{"class_id": "C-010", "trainer_id": "T-001", "starts_at": "2026-11-16T17:00:00", "ends_at": "2026-11-16T18:00:00"}
+```
+
+`GET /trainers/T-001/schedule` -> 200
+```json
+[{"kind": "session", "id": "S-001", "starts_at": "2026-11-16T09:00:00", "ends_at": "2026-11-16T10:00:00"},
+ {"kind": "class", "id": "C-010", "starts_at": "2026-11-16T17:00:00", "ends_at": "2026-11-16T18:00:00"}]
+```
+ 
+`DELETE /trainers/T-001/reservations/C-010` -> 204, bez treści.
 
 Błędy:
 
@@ -177,6 +209,16 @@ Błędy:
 {"detail": "Trainer has scheduled sessions and cannot be deactivated"}
 ```
 
+`POST /sessions` z 17:30–18:30 przy rezerwacji `C-010` 17:00–18:00 -> 409
+```json
+{"detail": "Trainer leads a group class at this time"}
+```
+ 
+`POST /trainers/T-001/reservations` z tym samym `class_id` `C-010`, ale 18:00–19:00 -> 409
+```json
+{"detail": "Class already has a different trainer reservation"}
+```
+
 `PATCH /sessions/S-001/cancel` drugi raz -> 409
 ```json
 {"detail": "Cannot cancel session with status 'cancelled'"}
@@ -190,10 +232,10 @@ Błędy:
 **Format `detail`:** błędy domenowe (404, 409) mają w `detail` tekst. Repozytorium zgłasza wyjątki `NotFound` i `Conflict`, a dwa handlery `@app.exception_handler` w `main.py` zamieniają je na odpowiedź JSON, dzięki temu endpointy nie powtarzają bloków `try/except`. Błędy walidacji Pydantic (422) mają w `detail` listę obiektów z polami `type`, `loc`, `msg`, `input`.
 
 **Dobór kodów:**
-- 201 - utworzono nowy zasób z nowym `id`,  200 - odczyt lub zmiana istniejącego,
+- 201 - utworzono nowy zasób,  200 - odczyt, zmiana istniejącego albo ponowiona rezerwacja, która już istnieje, 204 - zwolnienie rezerwacji (bez treści),
 - 404 - brak zasobu z adresu albo trenera wskazanego w body (`trainer_id`),
 - 422 - dane same w sobie są złe: brak pola, zły format, koniec przed początkiem, blok > 12 h, sesja spoza 30–120 min, data ze strefą czasowąm, wynik nie zależy od stanu bazy,
-- 409 - dane są poprawne, ale kolidują z aktualnym stanem: termin zajęty, poza dostępnością, trener nieaktywny, sesja już odwołana.
+- 409 - dane są poprawne, ale kolidują z aktualnym stanem: termin zajęty (sesja lub zajęcia), poza dostępnością, trener nieaktywny, sesja już odwołana, inna rezerwacja dla tego samego `class_id`.
 
 ## 4. Testy i stan danych
 
@@ -210,7 +252,9 @@ Testy: `test_health.py` (1), `test_trainers.py` (8), `test_availability.py` (10)
 | Reguła biznesowa: dozwolona i niedozwolona operacja | dane początkowe; sesja 10:00–11:00; sesja 11:30–12:30                                                                          | 201; 409 `Session is outside trainer availability`, nadal 1 sesja | zgodny - `test_book_session_inside_availability_then_read`, `test_session_outside_availability_returns_409_and_keeps_state` | nowa aplikacja z fixture |
 | Restart                                             | Uvicorn na 8102; `POST /trainers` (T-003), `POST /sessions` (S-002), `Ctrl+C`, ponowny start, `GET /trainers`, `GET /sessions` | po restarcie nadal 3 trenerów i 2 sesje                           | zgodny - dane z `trainer.db` (szczegóły w części LAB2, „Dowody”)                                                            | usunięcie `trainer.db`   |
 
-Wynik testów (`.\.venv\Scripts\python.exe -m pytest -q`): `38 passed`.
+Kalendarz trenera (`test_reservations.py`): rezerwacja i odczyt kalendarza, ponowienie bez duplikatu (200), ten sam `class_id` z innym terminem (409), kolizja zajęć z sesją i sesji z zajęciami (409, stan bez zmian), dwa nakładające się zajęcia (409), poza dostępnością (409), trener nieaktywny / nieistniejący (409 / 404), zły `class_id` (422), zwolnienie idempotentne (204 dwa razy, termin znów wolny), blokada dezaktywacji, rezerwacja przetrwała restart.
+ 
+Wynik testów (`.\.venv\Scripts\python.exe -m pytest -q`): `61 passed`.
 
 ## 5. Porównanie architektur
 
@@ -280,6 +324,7 @@ Ograniczenia:
 - usunięcie bloku dostępności nie jest możliwe, a dodanie bloku nie sprawdza, czy obejmuje istniejące sesje (bloki tylko się dodaje),
 - odwołanie sesji nie ma limitu czasu (np. najpóźniej 24 h przed),
 - czasy są lokalne, bez strefy - klub działa w jednej strefie czasowej,
+- rezerwacja nie ma statusu - po zakończeniu zajęć zostaje w kalendarzu jako historia i blokuje dezaktywację trenera, dopóki Class Service jej nie zwolni,
 - `create_all` nie zmienia istniejących tabel, zmiana schematu wymaga usunięcia `trainer.db` albo migracji.
 
 # Uzupełnienie README — LAB2

@@ -1,6 +1,6 @@
 # Class Service — LAB1, LAB2 i LAB3
 
-Trzecia usługa w systemie zarządzania klubem fitness. Obsługuje zajęcia grupowe: termin, prowadzącego trenera, limit miejsc i status zajęć. Dane są zapisywane w SQLite, a odczyt pojedynczych zajęć korzysta z cache Redis. Od LAB3 usługa rejestruje się w Eurece jako `CLASS-SERVICE` i przy tworzeniu zajęć sprawdza trenera w Trainer Service (sekcja „Etap LAB3” na końcu pliku oraz główny [README](../README.md)).
+Trzecia usługa w systemie zarządzania klubem fitness. Obsługuje zajęcia grupowe: termin, prowadzącego trenera, limit miejsc i status zajęć. Dane są zapisywane w SQLite, a odczyt pojedynczych zajęć korzysta z cache Redis. Od LAB3 usługa rejestruje się w Eurece jako `CLASS-SERVICE` i przy tworzeniu zajęć rezerwuje termin trenera w Trainer Service, a przy odwołaniu go zwalnia (sekcja „Etap LAB3” na końcu pliku oraz główny [README](../README.md)).
 
 ## Uruchomienie i testy
 
@@ -37,12 +37,12 @@ Manager klubu (planuje i odwołuje zajęcia), recepcja (sprawdza grafik, oznacza
 - **Zajęcia grupowe** - jednorazowe zajęcia o określonej nazwie, terminie i limicie miejsc, prowadzone przez jednego trenera.
 - **Limit miejsc** - maksymalna liczba uczestników (1–50); liczbę zapisanych osób zna Booking Service.
 - **Status zajęć** - `scheduled` (zaplanowane), `finished` (odbyły się), `cancelled` (odwołane); `finished` i `cancelled` są końcowe.
-- **Kolizja trenera** - dwa zaplanowane zajęcia tego samego trenera nakładające się choć o minutę; przedziały stykające się końcami (17:00–18:00 i 18:00–19:00) nie kolidują.
+- **Kolizja trenera** - dwa zaplanowane zajęcia tego samego trenera nakładające się choć o minutę; przedziały stykające się końcami (17:00–18:00 i 18:00–19:00) nie kolidują. Od LAB3 kolizje sprawdza Trainer Service w kalendarzu trenera (sekcja „Etap LAB3”).
 - **Czas lokalny klubu** - wszystkie daty bez strefy czasowej, np. `2026-11-20T18:00:00`.
 
 | Planowana usługa                                       | Odpowiedzialność                                | Własne dane                                                    | Operacje                                                       | Potrzebne informacje od innej usługi                                                                                          |
 |--------------------------------------------------------|-------------------------------------------------|----------------------------------------------------------------|----------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------|
-| Pierwsza - implementowana teraz: **Class Service** (port 8103) | zajęcia grupowe, termin, limit miejsc, status   | zajęcia: nazwa, `trainer_id`, termin, limit miejsc, status     | lista, szczegóły, utworzenie zajęć, odwołanie, zakończenie     | w LAB3: czy trener `trainer_id` istnieje i jest aktywny (Trainer Service)                                                     |
+| Pierwsza - implementowana teraz: **Class Service** (port 8103) | zajęcia grupowe, termin, limit miejsc, status   | zajęcia: nazwa, `trainer_id`, termin, limit miejsc, status     | lista, szczegóły, utworzenie zajęć, odwołanie, zakończenie     | w LAB3: rezerwacja terminu trenera `trainer_id` (Trainer Service)                                                            |
 | Druga - planowana: **Booking Service** (port 8104)     | zapisy członków na zajęcia, lista rezerwowa     | zapisy: `class_id`, `membership_id`, status, kolejność na liście | zapis na zajęcia, rezygnacja, lista zapisów na zajęcia         | czy zajęcia są zaplanowane i jaki mają limit (Class Service); czy karnet jest aktywny (Membership Service)                      |
 
 ### 1.6. Granice i właściciele danych
@@ -61,7 +61,7 @@ Tabelę `group_classes` zapisuje wyłącznie Class Service. Zajęcia tworzy i od
 - Class Service zwraca 404 -> Booking Service zwraca 404 „Class not found”,
 - inny błąd HTTP Class Service -> 502, brak połączenia lub timeout 3 s -> 503. W obu przypadkach zapis nie powstaje.
 
-Na LAB2 Class Service sprawdzał tylko format `trainer_id` (`T-` i co najmniej trzy cyfry). Od LAB3 sprawdza też w Trainer Service, czy trener istnieje i jest aktywny (sekcja „Etap LAB3”).
+Na LAB2 Class Service sprawdzał tylko format `trainer_id` (`T-` i co najmniej trzy cyfry). Od LAB3 rezerwuje termin trenera w Trainer Service, który sprawdza istnienie i status trenera oraz kolizje w jego kalendarzu (sekcja „Etap LAB3”).
 
 ## 2. Model i reguła biznesowa
 
@@ -83,7 +83,7 @@ Dane początkowe (wstawiane tylko do pustej bazy):
 - niedozwolone: `PATCH /classes/C-001/cancel` po zakończeniu C-001 -> 409 „Cannot change class status from 'finished' to 'cancelled'”.
 
 Pozostałe reguły:
-- trener nie może prowadzić dwóch zaplanowanych zajęć w nakładających się terminach -> 409; zajęcia odwołane i zakończone nie blokują terminu,
+- trener nie może prowadzić dwóch zaplanowanych zajęć w nakładających się terminach -> 409; zajęcia odwołane i zakończone nie blokują terminu (stan LAB1–LAB2; od LAB3 regułę sprawdza Trainer Service, a odwołanie zajęć zwalnia rezerwację),
 - limit miejsc 1–50 i czas trwania 30–120 min -> inaczej 422.
 
 Wszystkie warunki są sprawdzane w jednej transakcji przed zapisem; wyjątek powoduje rollback, więc odrzucona operacja nie zmienia danych.
@@ -153,7 +153,7 @@ Błędy:
 - 404 - brak zajęć o `id` z adresu,
 - 422 - dane same w sobie są złe: brak pola, pusta nazwa, zły format `trainer_id`, limit spoza 1–50, koniec przed początkiem, czas spoza 30–120 min, data ze strefą czasową; wynik nie zależy od stanu bazy,
 - 409 - dane są poprawne, ale kolidują z aktualnym stanem: trener ma już zajęcia w tym czasie, zajęcia są już odwołane lub zakończone; od LAB3 także trener nieaktywny w Trainer Service,
-- od LAB3 w `POST /classes`: 404 - trener nie istnieje w Trainer Service, 502 - Trainer Service zwrócił błąd HTTP lub niepoprawną odpowiedź, 503 - Trainer Service niedostępny (sekcja „Etap LAB3”).
+- od LAB3 w `POST /classes`: 404 - trener nie istnieje w Trainer Service, 409 - Trainer Service odrzucił rezerwację (trener nieaktywny, termin poza dostępnością, kolizja w kalendarzu), 502 - Trainer Service zwrócił błąd HTTP lub niepoprawną odpowiedź, 503 - Trainer Service niedostępny; w `PATCH /classes/{id}/cancel` także 503 (sekcja „Etap LAB3”).
 
 ## 4. Testy i stan danych
 
@@ -170,7 +170,7 @@ Testy: `test_health.py` (1), `test_classes.py` (12), `test_persistence_and_cache
 | Reguła biznesowa: dozwolona i niedozwolona operacja | dane początkowe; `PATCH /classes/C-001/cancel`; `PATCH /classes/C-002/finish`; `PATCH /classes/C-002/cancel`         | 200 `cancelled`; 409 dla C-002 i zajęcia bez zmian                  | zgodny - `test_cancel_scheduled_class`, `test_cancelled_class_cannot_be_finished_or_cancelled_again`                 | nowa aplikacja z fixture |
 | Restart                                             | Uvicorn na 8103; `POST /classes` (C-003), `PATCH C-001/cancel`, `PATCH C-003/finish`, `Ctrl+C`, ponowny start, `GET /classes` | po restarcie nadal 3 zajęcia ze zmienionymi statusami       | zgodny - dane z `class.db` (szczegóły w części LAB2, „Dowody”)                                                       | usunięcie `class.db`     |
 
-Wynik testów (`.\.venv\Scripts\python.exe -m pytest -q`): `21 passed` na etapie LAB2; od LAB3 `31 passed` (sekcja „Etap LAB3”).
+Wynik testów (`.\.venv\Scripts\python.exe -m pytest -q`): `21 passed` na etapie LAB2; od LAB3 `39 passed` (sekcja „Etap LAB3”).
 
 ## 5. Porównanie architektur
 
@@ -237,7 +237,7 @@ API Gateway
 
 Ograniczenia:
 - (stan LAB2) usługa nie sprawdzała, czy trener `trainer_id` istnieje i jest aktywny — od LAB3 sprawdza to w Trainer Service (sekcja „Etap LAB3”),
-- kolizja jest sprawdzana tylko między zajęciami grupowymi; usługa nie widzi treningów personalnych ani bloków dostępności trenera w Trainer Service,
+- (stan LAB2) kolizja była sprawdzana tylko między zajęciami grupowymi; usługa nie widziała treningów personalnych ani bloków dostępności trenera — od LAB3 kalendarz trenera prowadzi Trainer Service (sekcja „Etap LAB3”),
 - liczby zapisanych osób nie ma w tej usłudze — należy do Booking Service,
 - status `finished` jest ustawiany ręcznie; usługa nie sprawdza, czy termin zajęć już minął,
 - reguła kolizji (sprawdzenie -> zapis) nie jest chroniona przed dwoma równoczesnymi żądaniami na ten sam termin,
@@ -312,7 +312,7 @@ Ręczne próby z rzeczywistym Redis. Środowisko: Redis 7 w Dockerze (`lab2-redi
 | Awaria GET, SET, DELETE cache | `POST /classes` (Joga, 2026-11-21 09:00–10:00) -> 201 `C-003`; `docker stop lab2-redis`; `GET /classes/C-003`; `PATCH /classes/C-003/finish`; `docker start lab2-redis`; GET | GET -> 200 `BYPASS`; PATCH zapisany mimo nieudanego `DEL`; po powrocie Redis GET -> MISS, `finished`; brak błędu 500 | zgodny: 201 `C-003`; GET 200 `BYPASS` (`scheduled`, log `Cache unavailable; reading database`); PATCH 200 (log `Invalidation failed; old value may survive until TTL`); po `docker start` GET -> 200 MISS, `finished`. Awarii samego `SET` (przy działającym `GET`) nie da się wywołać ręcznie odłączeniem Redis — sprawdza ją test `test_cache_set_failure_returns_database_value_as_bypass` | `docker start lab2-redis` |
 | Przywrócenie Redis, możliwa stara wartość | `POST /classes` (Zumba, T-002, 2026-11-22 10:00–11:00) -> `C-004`; restart z TTL 300: GET (MISS, `scheduled` w cache), `TTL $key4`; restart z `REDIS_URL=redis://127.0.0.1:9999/0`: GET, `PATCH /classes/C-004/cancel`; restart z poprawnym `REDIS_URL`: GET, `TTL $key4`, `DEL $key4`, GET | GET przy odłączeniu -> `BYPASS`; PATCH -> 200 (`cancelled` w bazie, `DEL` nieudany); po przywróceniu HIT ze starym `scheduled`; po `DEL` -> MISS z `cancelled` | zgodny: GET 200 MISS `scheduled`, TTL = 268; przy odłączeniu GET 200 `BYPASS` (log `Cache unavailable; reading database`); PATCH 200 `cancelled` (log `Invalidation failed; old value may survive until TTL`); po przywróceniu GET -> 200 **HIT, `scheduled`** (stara wartość, w bazie `cancelled`), TTL = 206; `DEL` = 1; GET -> 200 MISS, `cancelled` | `redis-cli DEL $key4`, przywrócenie `REDIS_URL` i `CACHE_TTL_SECONDS=60` |
 
-**Testy automatyczne (zamiennik `MemoryRedis`, baza w `tmp_path`, bez Dockera)** — wynik `.\.venv\Scripts\python.exe -m pytest -q`: `21 passed` (stan LAB2; od LAB3 `31 passed`).
+**Testy automatyczne (zamiennik `MemoryRedis`, baza w `tmp_path`, bez Dockera)** — wynik `.\.venv\Scripts\python.exe -m pytest -q`: `21 passed` (stan LAB2; od LAB3 `39 passed`).
 
 Własne testy LAB2 (`tests/test_persistence_and_cache.py`):
 
@@ -365,25 +365,32 @@ Ograniczenia:
 - **AI:** Claude (Anthropic) — propozycja endpointów, szkic testów i uzupełnienie README. Weryfikacja: `pytest -q` (`21 passed`), ręczne sprawdzenie endpointów i kodów 404/409/422 w `/docs`, scenariusze z rzeczywistym Redis z tabeli „Dowody”, przeczytanie i omówienie kodu.
 - **Kolejny etap pierwszej i planowanej drugiej usługi:** Booking Service (port 8104) — zapisy członków na zajęcia i lista rezerwowa. W LAB3 rejestracja w Eurece jako `CLASS-SERVICE`; Booking Service przy zapisie odnajdzie `CLASS-SERVICE` po nazwie logicznej i pobierze zajęcia (`GET /classes/{id}`), mapując 404 -> 404, zajęcia nie `scheduled` -> 409, inne błędy HTTP -> 502, brak połączenia lub timeout -> 503.
 
-# Etap LAB3 — rejestracja w Eurece i wywołanie Trainer Service
+# Etap LAB3 — rejestracja w Eurece i rezerwacja terminu trenera
 
-Wspólna dokumentacja LAB3 całego systemu (wszystkie usługi, uruchomienie z Eureką, oba kontrakty, wyniki scenariuszy ręcznych, ograniczenia, źródła) jest w głównym [README](../README.md). Poniżej tylko zmiany w tej usłudze.
+Wspólna dokumentacja LAB3 całego systemu (wszystkie usługi, uruchomienie z Eureką, kontrakty, wyniki scenariuszy ręcznych, ograniczenia, źródła) jest w głównym [README](../README.md). Poniżej tylko zmiany w tej usłudze.
+
+Do tagu `lab3` Class Service tylko odczytywał trenera (`GET /trainers/{id}`) i sam sprawdzał kolizje między zajęciami grupowymi. Po uwadze prowadzącego kalendarz trenera ma jednego właściciela — Trainer Service (kontrakt w README Trainer Service, sekcja 1.8) — a Class Service rezerwuje w nim termin.
 
 ## Zmiany w Class Service
 
 - **Rejestracja:** usługa rejestruje się w Eurece jako `CLASS-SERVICE` na porcie 8103 (`app/eureka.py`, zmienne `EUREKA_SERVER_URL`, `SERVICE_NAME`, `SERVICE_PORT`, `INSTANCE_IP`, `INSTANCE_HOST`).
 - **Cykl życia:** `create_app(database_url=None, redis_client=None, eureka_client=None)`. Dotychczasowy `lifespan` z LAB2 nazywa się `storage_lifespan`; nowy `lifespan`: baza i Redis -> `eureka_client.start()` -> obsługa żądań -> `eureka_client.stop()` -> zamknięcie Redis i bazy.
-- **Wywołanie Trainer Service:** `POST /classes` po walidacji Pydantic, a przed regułą kolizji i zapisem, pobiera `GET /trainers/{trainer_id}` z usługi `TRAINER-SERVICE` odnalezionej po nazwie logicznej (`app/trainer_client.py`, `do_service`, timeout 3 s). Endpoint jest `async def`, a zapis SQLAlchemy wykonuje się przez `run_in_threadpool`.
+- **Tworzenie zajęć (`POST /classes`):** walidacja Pydantic (422) -> nadanie `class_id` (`next_class_id`) -> `POST /trainers/{trainer_id}/reservations` w usłudze `TRAINER-SERVICE` odnalezionej po nazwie logicznej (`app/trainer_client.py`, `do_service`, timeout 3 s, `Content-Type: application/json`) -> po 201 lub 200 (ta sama rezerwacja już istnieje) zapis zajęć z nadanym `class_id`. Endpoint jest `async def`, a operacje SQLAlchemy wykonują się przez `run_in_threadpool`.
+- **Kompensacja:** `DELETE /trainers/{trainer_id}/reservations/{class_id}`, gdy zapis zajęć się nie uda, gdy odpowiedź na rezerwację nie dotrze (brak połączenia, timeout — rezerwacja mogła powstać) albo gdy odpowiedź jest niepoprawna. Nieudana kompensacja nie zmienia odpowiedzi dla klienta, ale trafia do logu: `Compensation failed: reservation ... of trainer ... may still exist`.
+- **Odwołanie (`PATCH /classes/{id}/cancel`):** najpierw sprawdzenie lokalne bez zapisu (404, 409 przy złym statusie — wtedy Trainer Service nie jest wywoływany), potem `DELETE` rezerwacji, na końcu zmiana statusu i usunięcie wpisu z cache. Gdy Trainer Service nie odpowiada: 503 i zajęcia zostają `scheduled`. `PATCH /classes/{id}/finish` nie zwalnia terminu — zakończone zajęcia zostają w planie trenera.
+- **Usunięta reguła lokalna:** Class Service nie sprawdza już kolizji między swoimi zajęciami (`overlaps()` usunięte z `repository.py`) — Trainer Service widzi cały kalendarz trenera: dostępność, treningi personalne i zajęcia grupowe.
 
 | Sytuacja | Odpowiedź `POST /classes` |
 |---|---|
-| trener `active` | reguła kolizji, potem 201 |
-| trener w innym statusie | 409 `Trainer is not active (status '...')` |
-| Trainer Service zwraca 404 | 404 `Trainer not found` |
-| inny błąd HTTP lub odpowiedź bez `id`/`status` | 502 `Trainer Service returned an HTTP error` / `Trainer Service returned an invalid response` |
-| brak instancji, brak połączenia, timeout | 503 `Trainer Service is unavailable` |
+| Trainer 201 / 200 | zapis zajęć, 201 |
+| Trainer 404 | 404 `Trainer not found` |
+| Trainer 409 | 409 z komunikatem z Trainer Service, np. `Trainer is inactive`, `Class is outside trainer availability`, `Trainer already has a session at this time`, `Trainer leads a group class at this time` |
+| Trainer 422 / inny błąd HTTP | 502 `Trainer Service returned an HTTP error` |
+| odpowiedź bez wymaganych pól | kompensacja, 502 `Trainer Service returned an invalid response` |
+| brak instancji, brak połączenia, timeout | kompensacja, 503 `Trainer Service is unavailable` |
+| błąd zapisu w bazie | kompensacja, błąd zapisu (np. 409 przy naruszeniu unikalności) |
 
-Przy każdym błędzie zależności zajęcia nie są zapisywane. Pozostałe endpointy, baza i cache z LAB2 bez zmian.
+Pozostałe endpointy, baza i cache z LAB2 bez zmian.
 
 ## Uruchomienie z Eureką
 
@@ -395,31 +402,40 @@ $env:CACHE_PREFIX = 'lab2:album123456:class-service'
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8103
 ```
 
-`SERVICE_PORT` musi być równy `--port`. Usługę uruchamiamy we własnym terminalu. Bez działającej Eureki usługa też startuje (w logu ostrzeżenia klienta), ale `POST /classes` zwraca 503, dopóki nie odnajdzie `TRAINER-SERVICE`.
+`SERVICE_PORT` musi być równy `--port`. Usługę uruchamiamy we własnym terminalu (albo wszystkie usługi naraz przez `start.ps1` w katalogu głównym). Bez działającej Eureki usługa też startuje (w logu ostrzeżenia klienta), ale `POST /classes` i odwołanie zajęć zwracają 503, dopóki nie odnajdzie `TRAINER-SERVICE`.
 
 ## Testy LAB3
 
-Wynik `.\.venv\Scripts\python.exe -m pytest -q`: `31 passed` (21 testów LAB1–LAB2 + 10 testów LAB3). Testy nie łączą się z Eureką — `tests/conftest.py` wstrzykuje atrapę `FakeEurekaClient` (`start`, `stop`, `do_service` z danymi trenerów T-001 `active` i T-002 `inactive`).
+Wynik `.\.venv\Scripts\python.exe -m pytest -q`: `39 passed` (21 testów LAB1–LAB2 + 1 test cyklu życia + 17 testów rezerwacji). Testy nie łączą się z Eureką — `tests/conftest.py` wstrzykuje atrapę `FakeEurekaClient` (`start`, `stop`, `do_service`), która jak Trainer Service prowadzi rezerwacje: T-001 `active`, T-002 `inactive`, 409 przy kolizji, 200 przy identycznej rezerwacji, 204 przy `DELETE`. Pozwala też wymusić błąd (`errors`) lub niepoprawną odpowiedź (`responses`) dla wybranej metody HTTP.
 
-| Test | Co wykazuje |
+| Test (`tests/test_trainer_reservations.py`, o ile nie podano inaczej) | Co wykazuje |
 |---|---|
 | `test_eureka_lifecycle.py::test_eureka_client_starts_and_stops_with_the_app` | klient Eureki startuje i zatrzymuje się razem z aplikacją (`starts == stops == 1`) |
-| `test_class_checks_trainer_by_logical_name` | 201; wywołanie `("TRAINER-SERVICE", "/trainers/T-001", "json", 3)` |
+| `test_create_reserves_trainer_time_by_logical_name` | 201; wywołanie `POST` do `TRAINER-SERVICE` na `/trainers/T-001/reservations` z `class_id` nowych zajęć |
+| `test_existing_identical_reservation_is_accepted` | odpowiedź 200 Trainera (ta sama rezerwacja) też kończy się zapisem i 201 |
 | `test_unknown_trainer_returns_404_and_no_class` | 404 `Trainer not found`, brak nowych zajęć |
-| `test_inactive_trainer_returns_409_and_no_class` | 409 dla T-002, brak nowych zajęć |
-| `test_trainer_service_unavailable_returns_503` (`URLError`, `TimeoutError`) | 503, `/health` nadal 200, brak nowych zajęć |
-| `test_trainer_service_http_error_returns_502` | błąd 500 zależności -> 502 |
-| `test_invalid_trainer_response_returns_502` | odpowiedź bez wymaganych pól -> 502 |
-| `test_invalid_trainer_id_is_rejected_without_calling_trainer_service` | 422 bez wywołania Trainer Service |
-| `test_active_trainer_does_not_bypass_local_overlap_rule` | aktywny trener, ale kolizja z C-001 -> 409 reguły lokalnej |
+| `test_trainer_conflict_is_passed_through_as_409` | 409 z komunikatem Trainer Service, brak nowych zajęć |
+| `test_conflict_without_readable_detail_gets_default_message` | 409 bez czytelnej treści -> `Trainer is not available at this time` |
+| `test_other_trainer_http_error_returns_502` (422, 500) | inny błąd HTTP zależności -> 502 |
+| `test_trainer_unavailable_returns_503_and_compensates` (`URLError`, `TimeoutError`) | 503, wysłany `DELETE` (kompensacja), `/health` nadal 200, brak nowych zajęć |
+| `test_invalid_reservation_response_returns_502_and_compensates` | odpowiedź bez wymaganych pól -> 502 i `DELETE` |
+| `test_failed_save_releases_reservation` | błąd zapisu w bazie po rezerwacji -> `DELETE` rezerwacji |
+| `test_invalid_data_is_rejected_without_calling_trainer_service` | 422 bez wywołania Trainer Service |
+| `test_cancel_releases_trainer_reservation` | odwołanie -> `DELETE` rezerwacji i status `cancelled` |
+| `test_cancel_with_trainer_unavailable_returns_503_and_keeps_class_scheduled` (`URLError`, `TimeoutError`) | 503, zajęcia nadal `scheduled` |
+| `test_rejected_cancel_does_not_call_trainer_service` | odwołanie odwołanych zajęć -> 409 bez wywołania Trainer Service |
+| `test_finish_keeps_reservation` | zakończenie zajęć nie wysyła `DELETE` |
+| `test_classes.py::test_trainer_calendar_conflict_returns_409_and_keeps_store` | kolizja zgłoszona przez kalendarz trenera -> 409, liczba zajęć bez zmian (zastępuje test reguły lokalnej) |
+| `test_classes.py::test_cancelled_class_frees_trainer_time_and_other_trainer_is_independent` | po odwołaniu termin jest wolny; inny trener nie blokuje terminu |
 
-Test `test_overlap_with_cancelled_class_or_other_trainer_is_allowed` z LAB1 używa teraz aktywnego trenera T-003 dodanego w atrapie (T-002 jest nieaktywny w Trainer Service).
+Plik `tests/test_trainer_discovery.py` (testy wersji z `GET /trainers/{id}`) został usunięty — zastąpiły go powyższe testy.
 
-Wyniki ręcznych scenariuszy z prawdziwą Eureką i Trainer Service (rejestracja, 201, 404, 409, 503 przy zatrzymanym Trainer Service, powrót do 201 po ok. 45 s, działanie przy zatrzymanej Eurece) — tabela „Przepływ Class → Trainer” w głównym [README](../README.md).
+Wyniki ręcznych scenariuszy z prawdziwą Eureką, Trainer Service i Membership Service (rezerwacja, plan trenera, 409 z kalendarza, zwolnienie terminu przy odwołaniu, 503 i kompensacja przy zatrzymanym Trainer Service, powrót do 201 po ok. 40 s) — tabela „Przepływ Class → Trainer” w głównym [README](../README.md).
 
 ## Ograniczenia LAB3
 
-- sprawdzenie trenera i zapis zajęć nie są atomowe — trener może zostać zdezaktywowany między odpowiedzią Trainer Service a zapisem zajęć,
-- `GET /trainers/{id}` w Trainer Service jest objęty cache Redis; po nieudanym unieważnieniu Class Service może przez TTL (60 s) dostać stary status trenera,
+- **kompensacja przy całkowitej awarii Trainera:** gdy odpowiedź na rezerwację nie dotrze, a `DELETE` też się nie powiedzie, rezerwacja może zostać w Trainer Service bez zajęć (ostrzeżenie w logu); ponowienie `POST /classes` z tymi samymi danymi dostaje to samo `class_id` (o ile nie powstały w międzyczasie inne zajęcia), a Trainer odpowiada 200 na identyczną rezerwację,
+- **`class_id` nadawane przed zapisem:** dwa równoczesne żądania mogą dostać ten sam `class_id`. Przy innym terminie Trainer odrzuci drugą rezerwację (409 `Class already has a different trainer reservation`); przy identycznym terminie i trenerze odpowie 200, drugi zapis zakończy się błędem unikalności, a jego kompensacja zwolni rezerwację pierwszych zajęć,
+- **dane startowe bez rezerwacji:** zajęcia C-001 i C-002 powstały przed kalendarzem trenera i nie mają rezerwacji w Trainer Service (ich odwołanie wysyła `DELETE`, który Trainer i tak kwituje 204); T-001 ma w danych startowych Trainer Service dostępność tylko 2026-11-16, więc w scenariuszu ręcznym dostępność dodano przez API,
 - po ponownym uruchomieniu Trainer Service pierwsze żądania mogą jeszcze dawać 503, dopóki Class Service nie odświeży kopii rejestru,
 - jedna próba wywołania z timeoutem 3 s, bez ponowień i circuit breakera (zgodnie z zakresem LAB3).

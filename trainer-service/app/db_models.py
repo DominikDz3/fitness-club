@@ -43,3 +43,15 @@ class SessionRow(Base):
     starts_at: Mapped[datetime] = mapped_column(DateTime)
     ends_at: Mapped[datetime] = mapped_column(DateTime)
     status: Mapped[str] = mapped_column(String(20))
+
+
+class ClassReservationRow(Base):
+    __tablename__ = "class_reservations"
+    __table_args__ = (
+        CheckConstraint("ends_at > starts_at", name="ck_reservations_times"),
+    )
+
+    class_id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    trainer_id: Mapped[str] = mapped_column(ForeignKey("trainers.id"), index=True)
+    starts_at: Mapped[datetime] = mapped_column(DateTime)
+    ends_at: Mapped[datetime] = mapped_column(DateTime)

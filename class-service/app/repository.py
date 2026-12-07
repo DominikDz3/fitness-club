@@ -31,10 +31,6 @@ class Conflict(ValueError):
     """Poprawne dane sprzeczne z aktualnym stanem -> 409."""
 
 
-def overlaps(start_a, end_a, start_b, end_b) -> bool:
-    return start_a < end_b and start_b < end_a
-
-
 class ClassRepository:
 
     def __init__(self, sessions):
@@ -54,23 +50,28 @@ class ClassRepository:
         with self.sessions() as db:
             return GroupClass.model_validate(self._class_row(db, class_id))
 
-    def create_class(self, payload: GroupClassCreate) -> GroupClass:
+    def next_class_id(self) -> str:
+        # Identyfikator jest potrzebny przed zapisem, bo Trainer Service rezerwuje termin pod konkretne class_id.
+        with self.sessions() as db:
+            return self._next_id(db)
+
+    def create_class(self, payload: GroupClassCreate, class_id: str) -> GroupClass:
         with self._unique_guard():
             with self.sessions.begin() as db:
-                planned = db.scalars(
-                    select(GroupClassRow).where(GroupClassRow.trainer_id == payload.trainer_id,
-                                                GroupClassRow.status == "scheduled")
-                ).all()
-                if any(overlaps(payload.starts_at, payload.ends_at, c.starts_at, c.ends_at)
-                       for c in planned):
-                    raise Conflict("Trainer already has a class at this time")
-
-                row = GroupClassRow(id=self._next_id(db), status="scheduled",
-                                    **payload.model_dump())
+                row = GroupClassRow(id=class_id, status="scheduled", **payload.model_dump())
                 db.add(row)
                 db.flush()
                 result = GroupClass.model_validate(row)
         return result
+
+    def check_status_change(self, class_id: str, new_status: str) -> GroupClass:
+        """Sprawdza bez zapisu, czy zmiana statusu jest dozwolona (404 / 409)."""
+        with self.sessions() as db:
+            row = self._class_row(db, class_id)
+            if new_status not in ALLOWED_TRANSITIONS[row.status]:
+                raise Conflict(f"Cannot change class status from '{row.status}' to '{new_status}'")
+            return GroupClass.model_validate(row)
+
 
     def change_status(self, class_id: str, new_status: str) -> GroupClass:
         with self.sessions.begin() as db:
