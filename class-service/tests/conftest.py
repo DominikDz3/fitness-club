@@ -1,5 +1,9 @@
-import pytest
+import io
+import json
+from datetime import datetime
 from urllib.error import HTTPError
+
+import pytest
 from fastapi.testclient import TestClient
 from redis.exceptions import ConnectionError
 
@@ -43,17 +47,26 @@ class MemoryRedis:
 
 
 TRAINERS = {
-    "T-001": {"id": "T-001", "name": "Anna Nowak", "specialization": "strength", "status": "active"},
-    "T-002": {"id": "T-002", "name": "Piotr Kowalski", "specialization": "yoga", "status": "inactive"},
+    "T-001": {"id": "T-001", "status": "active"},
+    "T-002": {"id": "T-002", "status": "inactive"},
 }
 
 
-class FakeEurekaClient:
+def http_error(service, code, detail=None):
+    """Błąd HTTP z treścią JSON {"detail": ...}, tak jak zwraca go Trainer Service."""
+    body = io.BytesIO(json.dumps({"detail": detail}).encode()) if detail else None
+    return HTTPError(f"http://trainer{service}", code, "error", {}, body)
 
-    def __init__(self, trainers=None, error=None, response=None):
+
+class FakeEurekaClient:
+    """Zamiennik klienta Eureki: nie łączy się z rejestrem, liczy start() i stop()
+    i odpowiada jak kalendarz Trainer Service (POST i DELETE rezerwacji terminu)."""
+
+    def __init__(self, trainers=None, errors=None, responses=None):
         self.trainers = TRAINERS if trainers is None else trainers
-        self.error = error
-        self.response = response
+        self.errors = errors or {}
+        self.responses = responses or {}
+        self.reservations = {}
         self.calls = []
         self.starts = 0
         self.stops = 0
@@ -64,16 +77,40 @@ class FakeEurekaClient:
     async def stop(self):
         self.stops += 1
 
-    async def do_service(self, app_name, service, return_type=None, timeout=None):
-        self.calls.append((app_name, service, return_type, timeout))
-        if self.error is not None:
-            raise self.error
-        if self.response is not None:
-            return self.response
-        trainer_id = service.rsplit("/", 1)[-1]
-        if app_name == "TRAINER-SERVICE" and trainer_id in self.trainers:
-            return dict(self.trainers[trainer_id])
-        raise HTTPError(f"http://trainer{service}", 404, "Not Found", {}, None)
+    async def do_service(self, app_name, service, return_type=None, method="GET", headers=None,
+                         data=None, timeout=None):
+        self.calls.append((app_name, method, service))
+        if method in self.errors:
+            raise self.errors[method]
+        if method in self.responses:
+            return self.responses[method]
+        parts = service.strip("/").split("/")     # trainers/{id}/reservations[/{class_id}]
+        trainer_id = parts[1]
+        if method == "DELETE":
+            reservation = self.reservations.get(parts[3])
+            if reservation is not None and reservation["trainer_id"] == trainer_id:
+                del self.reservations[parts[3]]
+            return ""
+        return self._reserve(service, trainer_id, data)
+
+    def _reserve(self, service, trainer_id, data):
+        trainer = self.trainers.get(trainer_id)
+        if trainer is None:
+            raise http_error(service, 404, "Trainer not found")
+        reservation = {"class_id": data["class_id"], "trainer_id": trainer_id,
+                       "starts_at": data["starts_at"], "ends_at": data["ends_at"]}
+        if self.reservations.get(data["class_id"]) == reservation:
+            return dict(reservation)              # ponowione żądanie -> 200, ta sama rezerwacja
+        if trainer["status"] != "active":
+            raise http_error(service, 409, "Trainer is inactive")
+        start, end = datetime.fromisoformat(data["starts_at"]), datetime.fromisoformat(data["ends_at"])
+        for other in self.reservations.values():
+            if (other["trainer_id"] == trainer_id
+                    and start < datetime.fromisoformat(other["ends_at"])
+                    and datetime.fromisoformat(other["starts_at"]) < end):
+                raise http_error(service, 409, "Trainer leads a group class at this time")
+        self.reservations[data["class_id"]] = reservation
+        return dict(reservation)
 
 
 @pytest.fixture

@@ -48,26 +48,25 @@ def test_too_short_class_returns_422_and_keeps_store(client):
     assert len(client.get("/classes").json()) == 2
 
 
-def test_overlapping_class_of_same_trainer_returns_409_and_keeps_store(client):
-    # C-001: T-001, 2026-11-20 18:00–19:00 (scheduled)
-    overlapping = {**NEW_CLASS, "starts_at": "2026-11-20T18:30:00", "ends_at": "2026-11-20T19:30:00"}
+def test_trainer_calendar_conflict_returns_409_and_keeps_store(client):
+    assert client.post("/classes", json=NEW_CLASS).status_code == 201
+    overlapping = {**NEW_CLASS, "name": "Pilates", "starts_at": "2026-11-21T09:30:00",
+                   "ends_at": "2026-11-21T10:30:00"}
     r = client.post("/classes", json=overlapping)
     assert r.status_code == 409
-    assert r.json()["detail"] == "Trainer already has a class at this time"
-    assert len(client.get("/classes").json()) == 2
+    assert r.json()["detail"] == "Trainer leads a group class at this time"
+    assert len(client.get("/classes").json()) == 3
 
 
-def test_overlap_with_cancelled_class_or_other_trainer_is_allowed(client, fake_eureka):
-    same_time_as_cancelled = {**NEW_CLASS, "starts_at": "2026-11-18T17:00:00",
-                              "ends_at": "2026-11-18T18:00:00"}
-    assert client.post("/classes", json=same_time_as_cancelled).status_code == 201
+def test_cancelled_class_frees_trainer_time_and_other_trainer_is_independent(client, fake_eureka):
+    assert client.post("/classes", json=NEW_CLASS).status_code == 201
+    assert client.patch("/classes/C-003/cancel").status_code == 200            # zwalnia termin
+    assert client.post("/classes", json={**NEW_CLASS, "name": "Pilates"}).status_code == 201
 
-    fake_eureka.trainers = {**fake_eureka.trainers,
-                            "T-003": {"id": "T-003", "name": "Ewa Zielinska",
-                                      "specialization": "pilates", "status": "active"}}
-    other_trainer = {**NEW_CLASS, "trainer_id": "T-003", "starts_at": "2026-11-20T18:00:00",
-                     "ends_at": "2026-11-20T19:00:00"}
+    fake_eureka.trainers = {**fake_eureka.trainers, "T-003": {"id": "T-003", "status": "active"}}
+    other_trainer = {**NEW_CLASS, "trainer_id": "T-003"}
     assert client.post("/classes", json=other_trainer).status_code == 201
+
 
 
 def test_finish_scheduled_class(client):

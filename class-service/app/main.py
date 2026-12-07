@@ -11,7 +11,8 @@ from app.database import Base, make_database
 from app.eureka import create_eureka_client
 from app.models import GroupClass, GroupClassCreate
 from app.repository import ClassRepository, Conflict, NotFound
-from app.trainer_client import ensure_trainer_can_lead_class
+from app.trainer_client import release_trainer, release_trainer_quietly, reserve_trainer
+
 
 SERVICE_NAME = "class-service"
 
@@ -97,12 +98,22 @@ def create_app(database_url=None, redis_client=None, eureka_client=None) -> Fast
 
     @app.post("/classes", response_model=GroupClass, status_code=201)
     async def create_class(payload: GroupClassCreate, request: Request):
-        await ensure_trainer_can_lead_class(request.app.state.eureka_client, payload.trainer_id)
-        return await run_in_threadpool(repo(request).create_class, payload)
+        # gdy zapis się nie uda, rezerwacja jest odwoływana (kompensacja)
+        eureka = request.app.state.eureka_client
+        class_id = await run_in_threadpool(repo(request).next_class_id)
+        await reserve_trainer(eureka, payload.trainer_id, class_id, payload.starts_at, payload.ends_at)
+        try:
+            return await run_in_threadpool(repo(request).create_class, payload, class_id)
+        except Exception:
+            await release_trainer_quietly(eureka, payload.trainer_id, class_id)
+            raise
 
     @app.patch("/classes/{class_id}/cancel", response_model=GroupClass)
-    def cancel_class(class_id: str, request: Request):
-        updated = repo(request).change_status(class_id, "cancelled")
+    async def cancel_class(class_id: str, request: Request):
+        # Najpierw zwolnienie terminu trenera; gdy Trainer Service nie odpowiada, zajęcia zostają zaplanowane (503)
+        group_class = await run_in_threadpool(repo(request).check_status_change, class_id, "cancelled")
+        await release_trainer(request.app.state.eureka_client, group_class.trainer_id, class_id)
+        updated = await run_in_threadpool(repo(request).change_status, class_id, "cancelled")
         request.app.state.cache.delete(class_id)
         return updated
 
