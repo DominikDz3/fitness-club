@@ -328,9 +328,11 @@ Wykorzystana dokumentacja:
 
 ### Autorzy i ciągłość projektu z LAB1–LAB3
 
-- **Wkład:** Dominik — trasy, testy integracyjne i scenariusze awarii dla Membership i Trainer, bramka w `start.ps1`.
-- **Ciągłość:** usługi z LAB1–LAB3 bez zmian w kodzie. Pierwsza usługa: **Membership** (`:8101`, cache Redis z `X-Cache`), druga: **Trainer** (`:8102`, przy `POST /sessions` wywołuje Membership przez Eurekę).
-- **Nowe pliki:** `gateway/` (z `lab4-support`, własne trasy w `application.yml`), `tests/integration/`, zmiany w `start.ps1` i `.gitignore`.
+- **Wkład:** Dominik — bramka (`gateway/`), trasy, testy integracyjne i scenariusze awarii dla Membership i Trainer, bramka w `start.ps1`; Julia — trasy, testy integracyjne i scenariusze awarii dla Class i Booking (w tym łańcuch bramka → Class → Trainer).
+- **Ciągłość:** usługi z LAB1–LAB3 bez zmian w kodzie. Każda osoba ma za bramką dwie własne usługi:
+  - Dominik: pierwsza **Membership** (`:8101`, cache Redis z `X-Cache`), druga **Trainer** (`:8102`, przy `POST /sessions` wywołuje Membership przez Eurekę),
+  - Julia: pierwsza **Class** (`:8103`, cache Redis z `X-Cache`), druga **Booking** (`:8104`, przy `POST /bookings` wywołuje Class i Membership przez Eurekę).
+- **Nowe pliki:** `gateway/` (z `lab4-support`, własne trasy w `application.yml`), `tests/integration/` (`test_gateway_membership_trainer.py`, `test_gateway_class_booking.py`), zmiany w `start.ps1` i `.gitignore`.
 
 ### API udostępniane przez bramkę i podział odpowiedzialności
 
@@ -340,33 +342,50 @@ Wykorzystana dokumentacja:
 | `POST /api/memberships`, `PATCH /api/memberships/{id}/suspend`, `.../resume` | `memberships` | `lb://MEMBERSHIP-SERVICE` | `/memberships`, `/memberships/{id}/suspend`, `.../resume` | Membership — zapis, reguła jednego bieżącego karnetu, unieważnienie cache |
 | `/api/trainers`, `/api/trainers/{id}`, `.../{id}/status`, `.../{id}/availability`, `.../{id}/schedule` | `trainers` | `lb://TRAINER-SERVICE` | `/trainers/...` | Trainer — trenerzy, dostępność, kalendarz |
 | `/api/sessions`, `/api/sessions/{id}`, `.../{id}/cancel` | `sessions` | `lb://TRAINER-SERVICE` | `/sessions/...` | Trainer — treningi personalne; `POST` = przepływ z LAB3 (Trainer → Membership) |
+| `GET /api/classes`, `GET /api/classes/{id}` | `classes` | `lb://CLASS-SERVICE` | `/classes`, `/classes/{id}` | Class — odczyt zajęć (SQLite, cache Redis) |
+| `POST /api/classes`, `PATCH /api/classes/{id}/cancel`, `.../finish` | `classes` | `lb://CLASS-SERVICE` | `/classes`, `/classes/{id}/cancel`, `.../finish` | Class — zapis i zmiana statusu, unieważnienie cache; `POST` i `cancel` = przepływ z LAB3 (rezerwacja i zwolnienie terminu w Trainer) |
+| `GET /api/classes/{id}/waitlist` | `class-waitlist` | `lb://BOOKING-SERVICE` | `/classes/{id}/waitlist` | Booking — lista oczekujących należy do zapisów, nie do zajęć |
+| `GET /api/bookings`, `GET /api/bookings/{id}` | `bookings` | `lb://BOOKING-SERVICE` | `/bookings`, `/bookings/{id}` | Booking — odczyt zapisów (SQLite, cache Redis) |
+| `POST /api/bookings`, `PATCH /api/bookings/{id}/cancel`, `.../attend` | `bookings` | `lb://BOOKING-SERVICE` | `/bookings`, `/bookings/{id}/cancel`, `.../attend` | Booking — zapis, limit miejsc i lista oczekujących, unieważnienie cache; `POST` = przepływ z LAB3 (Booking → Class i Booking → Membership) |
 
 - **Tylko wewnątrz usług:** `/health`, `/docs`, `/openapi.json` (techniczne, na porcie usługi) oraz `POST/DELETE /trainers/{id}/reservations` — rezerwację terminu trenera robi tylko Class Service przez Eurekę. Dlatego trasa `trainers` ma jawną listę ścieżek zamiast `/api/trainers/**`.
+- **Ścieżka `/classes/{id}/waitlist` jest w Booking Service**, choć zaczyna się od `/classes`. Trasa `classes` ma więc jawną listę (`/api/classes`, `/api/classes/*`, `.../*/cancel`, `.../*/finish`; `*` = jeden segment), a lista oczekujących ma osobną trasę `class-waitlist` do `BOOKING-SERVICE`. Wzorce się nie nakładają, więc wynik nie zależy od kolejności tras. Przy `/api/classes/**` lista oczekujących trafiałaby do Class Service i kończyła się 404.
 - **Odpowiedzialność:** bramka tylko dopasowuje ścieżkę, usuwa `/api`, wybiera instancję z rejestru (`lb://`) i dodaje `X-Gateway: lab4` — bez logiki biznesowej, bazy i Redisa. Reguły, dane i cache należą do usług. Trainer wywołuje Membership bezpośrednio (LAB3), nie przez bramkę.
-- **Limity czasu:** `connect-timeout: 1000` ms — szybki błąd, gdy usługi nie ma pod adresem z rejestru; `response-timeout: 5s` > 3 s wywołania Trainer → Membership, więc klient dostaje 503 z Trainera, a nie 504 z bramki.
+- **Limity czasu:** `connect-timeout: 1000` ms — szybki błąd, gdy usługi nie ma pod adresem z rejestru; `response-timeout: 5s` > 3 s wywołania Trainer → Membership, więc klient dostaje 503 z Trainera, a nie 504 z bramki. Ten zapas nie wystarcza, gdy usługa robi **dwa** wywołania po kolei: Class przy nieudanej rezerwacji wysyła jeszcze `DELETE` (kompensacja), a Booking pyta Class i Membership — w najgorszym razie 2 × 3 s > 5 s i klient dostaje 504 z bramki (zaobserwowane w scenariuszu z zatrzymanym Trainerem poniżej).
 
 ```mermaid
 flowchart LR
     K["Klient"] -->|"/api/..."| G["API Gateway :8080"]
     G -->|"lb://MEMBERSHIP-SERVICE"| M["Membership :8101"]
     G -->|"lb://TRAINER-SERVICE"| T["Trainer :8102"]
+    G -->|"lb://CLASS-SERVICE"| C["Class :8103"]
+    G -->|"lb://BOOKING-SERVICE"| B["Booking :8104"]
     T -->|"GET /memberships/{id} (LAB3)"| M
+    C -->|"POST / DELETE reservations (LAB3)"| T
+    B -->|"GET /classes/{id} (LAB3)"| C
+    B -->|"GET /memberships/{id} (LAB3)"| M
     M --> MDB[("app.db")]
     T --> TDB[("trainer.db")]
+    C --> CDB[("class.db")]
+    B --> BDB[("booking.db")]
     M --> R[("Redis")]
     T --> R
+    C --> R
+    B --> R
     G -.->|"rejestr"| E["Eureka :8761"]
     M -.-> E
     T -.-> E
+    C -.-> E
+    B -.-> E
 ```
 
 ### Uruchomienie, weryfikacja i zatrzymanie środowiska
 
 - **Wersje:** Python 3.12+, JDK 21, Maven 3.9.x; bramka: Spring Boot 4.1.1, Spring Cloud 2025.1.3.
 - **Kolejność:** Redis → Eureka → usługi → bramka (`:8080`, katalog `gateway`). Wszystko uruchamia `start.ps1` (bramkę, jeśli `mvn` jest w `PATH`). Ręcznie: `mvn spring-boot:run` w `gateway`.
-- **Dane testowe:** testy nie kasują baz — tworzą karnety dla losowego `member_id` i blok dostępności T-001 w pierwszym wolnym dniu, więc można je powtarzać.
+- **Dane testowe:** testy nie kasują baz — tworzą karnety dla losowego `member_id`, blok dostępności T-001 w pierwszym wolnym dniu i nowe zajęcia w tym bloku (testy Class i Booking), więc można je powtarzać.
 - **Testy jednostkowe** (w katalogu usługi): `.\.venv\Scripts\python.exe -m pytest -q`
-- **Testy integracyjne** (w katalogu głównym, przy działających procesach):
+- **Testy integracyjne** (w katalogu głównym, przy działających procesach; oba pliki razem — `20 passed`):
 
 ```powershell
 python -m venv .venv
@@ -390,14 +409,34 @@ python -m venv .venv
 | Ponowne uruchomienie zatrzymanej usługi i odświeżenie rejestru | start usługi, ponawianie co 5 s | 200/201 bez restartu bramki | Trainer: 200 od razu po starcie; Membership: 503 do 30 s, 200 po ok. 35 s, potem `POST /api/sessions` → 201 `S-006` po ok. 1 s; bez restartu bramki | bramka sama odświeża kopię rejestru (ok. 30–35 s); restart bramki nie jest potrzebny |
 | Zatrzymany proces `API Gateway` | `Ctrl+C` w bramce | odmowa połączenia na `:8080`; usługi bezpośrednio 200 | `:8080` → brak odpowiedzi HTTP („Nie można połączyć się z serwerem zdalnym”); `:8101/memberships/M-001` i `:8102/trainers/T-001` bezpośrednio → 200 | bramka to pojedynczy punkt wejścia dla klienta, ale nie zatrzymuje usług ani ich wzajemnej komunikacji |
 
+#### Class i Booking
+
+Uruchomienie przez `start.ps1` (Redis, Eureka, cztery usługi, bramka), żądania `curl.exe` przez `:8080`, godziny według zegara lokalnego (nagłówek `date:` podaje GMT, o godzinę mniej). Usługi zatrzymywane `Ctrl+C` w ich oknach.
+
+| Scenariusz | Żądanie i stan procesów | Oczekiwany wynik | Rzeczywisty status, treść i nagłówki (`X-Gateway`, `X-Cache`) | Wniosek techniczny |
+|---|---|---|---|---|
+| Odczyt z pierwszej usługi (Class) przez bramkę | 2× `GET /api/classes/C-001` | 200, `X-Gateway: lab4`, `MISS` → `HIT` | 200 `MISS`, potem 200 `HIT` (01:30:34–35), oba z `X-Gateway: lab4` | `X-Cache` z Class przechodzi przez bramkę bez zmian |
+| Trasa listy oczekujących i odczyt z drugiej usługi (Booking) | `GET /api/classes/C-001/waitlist`; `GET /api/bookings/B-001` | 200 z Booking Service; 200 `MISS` | lista B-002, B-003 z `X-Gateway: lab4`; B-001 200 `MISS`, `X-Gateway: lab4` | ścieżka zaczynająca się od `/api/classes` trafia do Booking dzięki osobnej trasie `class-waitlist` |
+| Brak zasobu (`404` z usługi) | `GET /api/classes/C-999`; `GET /api/bookings/B-999` | 404 z `X-Gateway` | 404 `{"detail":"Class not found"}` i `{"detail":"Booking not found"}`, oba z `X-Gateway: lab4` (01:42:14); wpisy 404 w logach Uvicorna | trasa pasuje, brakuje rekordu w bazie usługi |
+| Brak trasy (`404` z bramki) | `GET /api/internal-only`; `GET /api/classes/C-001/unknown` | 404 bramki bez `X-Gateway` | 404 w formacie WebFlux (`timestamp`, `path`, `error`, `requestId`), bez `X-Gateway`; brak wpisów w logach Uvicorna | żaden predykat `Path` nie pasuje, żądanie nie opuszcza bramki |
+| Zatrzymana druga usługa (Booking) | `Ctrl+C` w Booking; `GET /api/bookings/B-001`, `GET /api/classes/C-001`, `:8103/health` | trasa Booking 500/503; Class 200 | 01:42:52: `/api/bookings/B-001` → 500 (bez `X-Gateway`), `/api/classes/C-001` → 200 `MISS`, `:8103/health` → 200; 01:43:40: `/api/bookings/B-001` → 503 `Service Unavailable` (bez `X-Gateway`), Class → 200 `HIT` | 500 — stary wpis w kopii rejestru bramki, połączenie z zamkniętym portem; 503 — wpis usunięty, brak instancji. Class działa dalej |
+| Zatrzymana pierwsza usługa (Class, zależność z LAB3) | `Ctrl+C` w Class (01:50:09); `GET /api/classes/C-001`; `POST /api/bookings` (C-001, M-001); `GET /api/bookings/B-001`; `:8104/health` | trasa Class 503; `POST` → 503 z Booking; odczyt Booking 200 | 01:50:51: `/api/classes/C-001` → 503 bez `X-Gateway`; 01:50:50: `POST /api/bookings` → 503 `{"detail":"Class Service is unavailable"}` z `X-Gateway: lab4`; 01:50:54: `GET /api/bookings/B-001` → 200 `MISS`, `:8104/health` → 200 | awaria Class wyłącza jej trasę i zapis w Booking (kontrolowane 503 z LAB3), ale Booking dalej czyta własne dane |
+| Ponowne uruchomienie Class i odświeżenie rejestru | start Class (01:59:03), `GET /api/classes/C-001` co 5 s; potem `POST /api/bookings` (C-001, M-001) | 200 bez restartu bramki; Booking znów widzi Class | 503 od 0 do 46 s, **200 po 51 s** (01:59:54); 02:00:17: `POST /api/bookings` → 409 `Member already has an active booking for this class` z `X-Gateway: lab4` | bramka sama odświeża kopię rejestru (tu ok. 50 s); Booking przeszedł sprawdzenie zajęć i karnetu i doszedł do reguły duplikatu |
+| Łańcuch bramka → Class → Trainer: Trainer zatrzymany chwilę wcześniej | `Ctrl+C` w Trainer (02:01:24); po 13 s `POST /api/classes` (T-001, 2027-03-01 10:00–11:00); `GET /api/classes/C-001`; `GET /api/classes` | 503 z Class | 02:01:37: **504 `Gateway Timeout`** w formacie WebFlux, bez `X-Gateway`; w logu Class `Compensation failed: reservation C-007 of trainer T-001 may still exist`; `GET /api/classes/C-001` → 200 `MISS`; na liście zajęć brak nowych zajęć | Class miał jeszcze stary adres Trainera: nieudana rezerwacja i nieudana kompensacja (`DELETE`) trwały razem dłużej niż `response-timeout: 5s`, więc bramka przerwała czekanie. Zajęcia nie powstały; Trainer nie działał, więc rezerwacja C-007 też nie powstała |
+| Łańcuch bramka → Class → Trainer: Trainer usunięty z rejestru | Trainer dalej zatrzymany (ok. 6 min); `POST /api/classes` jak wyżej | 503 z Class | 02:08:04: 503 `{"detail":"Trainer Service is unavailable"}` z `X-Gateway: lab4`, od razu | bez instancji w rejestrze Class od razu zgłasza błąd zależności, w limicie bramki |
+| Zatrzymany proces `API Gateway` | `Ctrl+C` w bramce; `GET :8080/api/classes/C-001`; bezpośrednio `:8103/classes/C-001`, `:8104/bookings/B-001` | odmowa połączenia; usługi 200 | `curl: (7) Failed to connect to 127.0.0.1:8080 after 0 ms` — brak odpowiedzi HTTP; `:8103` → 200 `MISS`, `:8104` → 200 `MISS` (02:11:15–16), bez `X-Gateway` | bramka to pojedynczy punkt wejścia dla klienta; usługi i ich komunikacja przez Eurekę działają bez niej |
+
+- **Testy integracyjne Class i Booking** (`tests/integration/test_gateway_class_booking.py`, `10 passed`; razem z testami Membership i Trainer `20 passed`): odczyt zajęć z `X-Gateway` i `X-Cache` (`MISS` → `HIT`); `POST /api/bookings` z przepływem LAB3 (limit miejsc z Class, lista oczekujących przez trasę `class-waitlist`, 409 dla `M-002`); odwołanie zajęć z unieważnieniem cache, zwolnieniem terminu trenera i 409 w Booking; anulowanie zapisu z awansem z listy i unieważnieniem cache; 422 i 409 z Class i Booking bez zmiany stanu; 2× 404 z usługi; 3× 404 bramki bez `X-Gateway`.
+
 - **Testy integracyjne** (`tests/integration/test_gateway_membership_trainer.py`, `10 passed`): odczyt Membership z `X-Gateway` i `X-Cache` (`MISS` → `HIT`); odczyt Trainer; `POST /api/sessions` z przepływem LAB3 (201 i 409 dla `M-002`); zapis z unieważnieniem cache; 422 i 409 bez zmiany stanu; 404 z usługi; 4× 404 bramki bez `X-Gateway` (w tym rezerwacje).
-- **Ograniczenia:** jedna bramka to pojedynczy punkt awarii; nie ma uwierzytelniania, a porty usług są dalej dostępne bezpośrednio. Po zatrzymaniu usługi bramka przez ok. 30–35 s kieruje ruch pod stary adres (500), a po starcie może potrzebować tyle samo, zanim zobaczy nową instancję (503).
+- **Ograniczenia:** jedna bramka to pojedynczy punkt awarii; nie ma uwierzytelniania, a porty usług są dalej dostępne bezpośrednio. Po zatrzymaniu usługi bramka przez ok. 30–50 s kieruje ruch pod stary adres (500), a po starcie może potrzebować tyle samo, zanim zobaczy nową instancję (503). `response-timeout: 5s` jest krótszy niż suma limitów w usługach z dwoma wywołaniami po kolei (Class: rezerwacja + kompensacja, Booking: Class + Membership, po 3 s) — wtedy klient dostaje 504 z bramki zamiast kontrolowanego 503, choć usługa kończy obsługę (np. kompensację) poprawnie. Lista oczekujących `/api/classes/{id}/waitlist` jest w Booking Service, więc nowa ścieżka pod `/api/classes` wymaga dopisania jej do właściwej trasy.
 
 ### Wykorzystana dokumentacja techniczna (EK_03) i użycie AI
 
 | Źródło i wersja | Problem | Rozwiązanie | Weryfikacja |
 |---|---|---|---|
 | [Path Route Predicate](https://docs.spring.io/spring-cloud-gateway/reference/spring-cloud-gateway/request-predicates-factories.html), [StripPrefix](https://docs.spring.io/spring-cloud-gateway/reference/spring-cloud-gateway-server-webflux/gatewayfilter-factories/stripprefix-factory.html) (Spring Cloud Gateway 5.x) | nie udostępniać rezerwacji trenera; usunąć `/api` | lista wzorców z `*` (jeden segment) w trasie `trainers`; `StripPrefix=1` | test 404 dla rezerwacji; `/api/trainers/T-001/schedule` działa |
-| [Http timeouts configuration](https://docs.spring.io/spring-cloud-gateway/reference/spring-cloud-gateway-server-webflux/http-timeouts-configuration.html) | błąd zależności z LAB3 ma dojść jako 503 z usługi | `connect-timeout: 1000`, `response-timeout: 5s` | scenariusz „zatrzymana pierwsza usługa” |
+| [Http timeouts configuration](https://docs.spring.io/spring-cloud-gateway/reference/spring-cloud-gateway-server-webflux/http-timeouts-configuration.html) | błąd zależności z LAB3 ma dojść jako 503 z usługi | `connect-timeout: 1000`, `response-timeout: 5s` | scenariusz „zatrzymana pierwsza usługa”; łańcuch bramka → Class → Trainer (504 przy przekroczeniu limitu) |
+| [ReactiveLoadBalancerClientFilter](https://docs.spring.io/spring-cloud-gateway/reference/spring-cloud-gateway-server-webflux/global-filters.html), [Spring Cloud Netflix — Eureka Client](https://docs.spring.io/spring-cloud-netflix/reference/spring-cloud-netflix.html) (Spring Cloud 2025.1.3) | trasy do Class i Booking bez stałych adresów; skąd 500, a skąd 503 po zatrzymaniu usługi | `uri: lb://CLASS-SERVICE`, `lb://BOOKING-SERVICE`; `fetch-registry: true`, `register-with-eureka: false` — bramka korzysta z okresowo odświeżanej kopii rejestru | scenariusze zatrzymania Booking (500 → 503) i ponownego uruchomienia Class (503 → 200 po ok. 50 s, bez restartu bramki) |
 
-- **AI:** Claude (Anthropic) — szkic konfiguracji tras, testów i dokumentacji. Weryfikacja: testy integracyjne na działających usługach, ręczne scenariusze przez bramkę, porównanie z instrukcją i dokumentacją.
+- **AI:** Claude (Anthropic) — szkic testów i dokumentacji. Weryfikacja: testy integracyjne na działających usługach (`20 passed`, powtarzalne), ręczne scenariusze przez bramkę z zatrzymywaniem procesów, porównanie z instrukcją i dokumentacją.

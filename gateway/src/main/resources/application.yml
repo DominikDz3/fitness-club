@@ -36,6 +36,24 @@ spring:
                 - Path=/api/sessions,/api/sessions/**
               filters:
                 - StripPrefix=1
+            - id: class-waitlist
+              uri: lb://BOOKING-SERVICE
+              predicates:
+                - Path=/api/classes/*/waitlist
+              filters:
+                - StripPrefix=1
+            - id: classes
+              uri: lb://CLASS-SERVICE
+              predicates:
+                - Path=/api/classes,/api/classes/*,/api/classes/*/cancel,/api/classes/*/finish
+              filters:
+                - StripPrefix=1
+            - id: bookings
+              uri: lb://BOOKING-SERVICE
+              predicates:
+                - Path=/api/bookings,/api/bookings/**
+              filters:
+                - StripPrefix=1
 
 eureka:
   client:
