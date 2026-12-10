@@ -1,7 +1,9 @@
 import os
+import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
@@ -10,6 +12,7 @@ from app.cache import JsonCache, make_redis
 from app.database import Base, make_database
 from app.eureka import create_eureka_client
 from app.membership_client import ensure_membership_allows_session
+from app.messaging import BrokerUnavailableError, RabbitEventBroker
 from app.models import (
     Availability, AvailabilityCreate, Reservation, ReservationCreate, ScheduleEntry, Session,
     SessionCreate, Trainer, TrainerCreate, TrainerStatusUpdate,
@@ -18,8 +21,24 @@ from app.repository import Conflict, NotFound, TrainerRepository
 
 SERVICE_NAME = "trainer-service"
 
+ROUTING_KEY = "session.booked"
+EVENT_TYPE = "PersonalSessionBooked"
 
-def create_app(database_url=None, redis_client=None, eureka_client=None) -> FastAPI:
+
+def session_booked_event(session: Session) -> dict:
+    return {
+        "event_id": f"evt-{uuid.uuid4().hex[:12]}",
+        "event_type": EVENT_TYPE,
+        "session_id": session.id,
+        "trainer_id": session.trainer_id,
+        "membership_id": session.membership_id,
+        "starts_at": session.starts_at.isoformat(),
+        "ends_at": session.ends_at.isoformat(),
+        "occurred_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def create_app(database_url=None, redis_client=None, eureka_client=None, event_broker=None) -> FastAPI:
     @asynccontextmanager
     async def storage_lifespan(app):
         engine, sessions = make_database(
@@ -51,17 +70,22 @@ def create_app(database_url=None, redis_client=None, eureka_client=None) -> Fast
                 engine.dispose()
 
     eureka = eureka_client if eureka_client is not None else create_eureka_client("TRAINER-SERVICE", 8102)
+    broker = event_broker if event_broker is not None else RabbitEventBroker()
 
     @asynccontextmanager
     async def lifespan(app):
         # baza i Redis -> rejestracja w Eurece -> obsługa żądań -> wyrejestrowanie -> zamknięcie bazy i Redis.
         async with storage_lifespan(app):
             app.state.eureka_client = eureka
+            app.state.event_broker = broker
             await eureka.start()
             try:
                 yield
             finally:
-                await eureka.stop()
+                try:
+                    await eureka.stop()
+                finally:
+                    broker.close()
 
     app = FastAPI(title="Trainer Service", lifespan=lifespan)
 
@@ -143,10 +167,20 @@ def create_app(database_url=None, redis_client=None, eureka_client=None) -> Fast
         return repo(request).get_session(session_id)
 
     @app.post("/sessions", response_model=Session, status_code=201)
-    async def create_session(payload: SessionCreate, request: Request):
-        # 1. karnet w Membership Service (Eureka, nazwa logiczna), 2. reguły lokalne i zapis w transakcji.
+    async def create_session(payload: SessionCreate, request: Request, response: Response):
         await ensure_membership_allows_session(request.app.state.eureka_client, payload)
-        return await run_in_threadpool(repo(request).create_session, payload)
+        session = await run_in_threadpool(repo(request).create_session, payload)
+
+        event = session_booked_event(session)
+        try:
+            await run_in_threadpool(request.app.state.event_broker.publish, ROUTING_KEY, event)
+        except BrokerUnavailableError as exc:
+            # publikacja jest warunkiem przyjęcia żądania: bez zdarzenia sesja nie zostaje (kompensacja)
+            await run_in_threadpool(repo(request).delete_session, session.id)
+            raise HTTPException(status_code=503, detail="RabbitMQ broker is unavailable") from exc
+
+        response.headers["X-Event-Id"] = event["event_id"]
+        return session
 
     @app.patch("/sessions/{session_id}/cancel", response_model=Session)
     def cancel_session(session_id: str, request: Request):

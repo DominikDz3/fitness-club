@@ -30,6 +30,7 @@ class Membership(BaseModel):
     valid_to: date
     status: MembershipStatus
     suspended_until: date | None = None
+    sessions_booked: int = 0
 
 
 class SuspendRequest(BaseModel):

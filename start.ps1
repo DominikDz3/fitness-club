@@ -1,10 +1,11 @@
 # Uruchomienie calego projektu:
 #   Redis (Docker) + Eureka (Docker Compose z pakietu lab3-support) + Membership 8101, Trainer 8102, Class 8103, Booking 8104
-#   + API Gateway 8080 (LAB4, wymaga JDK 21 i Maven 3.9 w PATH):
+#   + API Gateway 8080 (LAB4, wymaga JDK 21 i Maven 3.9 w PATH) + RabbitMQ 5672/15672 (LAB5):
 #   powershell -ExecutionPolicy Bypass -File .\start.ps1                   # dane zostaja z poprzedniego uruchomienia
 #   powershell -ExecutionPolicy Bypass -File .\start.ps1 -Fresh            # od czystych baz (dane startowe)
 #   ... -SupportDir C:\sciezka\lab3-support                                # jesli lab3-support nie lezy obok repo
-# Zatrzymanie: Ctrl+C w oknach bramki i uslug; Eureka: docker compose down (w katalogu lab3-support)
+# Zatrzymanie: Ctrl+C w oknach bramki i uslug; Eureka: docker compose down (w katalogu lab3-support);
+#   docker stop lab2-redis lab5-rabbitmq
 
 param([string]$SupportDir = (Join-Path $PSScriptRoot '..\lab3-support'), [switch]$Fresh)
 
@@ -21,18 +22,18 @@ $services = @(
 Write-Host '== Srodowiska Pythona (.venv)'
 foreach ($s in $services) {
     $dir = Join-Path $root $s.Dir
-    if (-not (Test-Path (Join-Path $dir '.venv\Scripts\python.exe'))) {
-        Write-Host "  $($s.Dir): brak .venv - tworze i instaluje requirements.txt (chwile potrwa)"
-        Push-Location $dir
-        try {
+    Push-Location $dir
+    try {
+        if (-not (Test-Path '.venv\Scripts\python.exe')) {
+            Write-Host "  $($s.Dir): brak .venv - tworze (chwile potrwa)"
             python -m venv .venv
             if ($LASTEXITCODE -ne 0) { Write-Host '  Nie udalo sie utworzyc .venv - czy python jest w PATH?'; exit 1 }
-            & '.\.venv\Scripts\python.exe' -m pip install -q -r requirements.txt
-            if ($LASTEXITCODE -ne 0) { Write-Host "  pip install nie powiodl sie w $($s.Dir)"; exit 1 }
-        } finally { Pop-Location }
-    } else {
-        Write-Host "  $($s.Dir): .venv jest"
-    }
+        }
+        # za kazdym razem - doinstaluje nowe zaleznosci (np. pika z LAB5), gdy .venv juz jest
+        Write-Host "  $($s.Dir): pip install -r requirements.txt"
+        & '.\.venv\Scripts\python.exe' -m pip install -q --disable-pip-version-check -r requirements.txt
+        if ($LASTEXITCODE -ne 0) { Write-Host "  pip install nie powiodl sie w $($s.Dir)"; exit 1 }
+    } finally { Pop-Location }
 }
 
 $ErrorActionPreference = 'Continue'   # Docker pisze ostrzeżenia na stderr; PowerShell 5.1 traktowałby je jak błąd
@@ -43,6 +44,11 @@ Write-Host '== Redis'
 $exists = docker ps -a --format '{{.Names}}' | Where-Object { $_ -eq 'lab2-redis' }
 if ($exists) { docker start lab2-redis | Out-Null }
 else { docker run --name lab2-redis -p 127.0.0.1:6379:6379 -d redis:7-alpine | Out-Null }
+
+Write-Host '== RabbitMQ (LAB5)'
+$exists = docker ps -a --format '{{.Names}}' | Where-Object { $_ -eq 'lab5-rabbitmq' }
+if ($exists) { docker start lab5-rabbitmq | Out-Null }
+else { docker run --name lab5-rabbitmq -p 127.0.0.1:5672:5672 -p 127.0.0.1:15672:15672 -d rabbitmq:3.13-management-alpine | Out-Null }
 
 Write-Host '== Eureka'
 $compose = Join-Path $SupportDir 'compose.yaml'
@@ -56,6 +62,16 @@ for ($i = 0; $i -lt 90; $i++) {
 }
 if (-not $ready) { Write-Host 'Eureka nie odpowiada - przerywam.'; exit 1 }
 
+# Membership wiaze kolejke przy starcie - RabbitMQ musi juz przyjmowac polaczenia
+$auth = @{ Authorization = 'Basic ' + [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes('guest:guest')) }
+$ready = $false
+for ($i = 0; $i -lt 60; $i++) {
+    try { Invoke-WebRequest 'http://127.0.0.1:15672/api/overview' -Headers $auth -UseBasicParsing -TimeoutSec 3 | Out-Null; $ready = $true; break }
+    catch { Start-Sleep -Seconds 2 }
+}
+if (-not $ready) { Write-Host 'RabbitMQ nie odpowiada - przerywam.'; exit 1 }
+Write-Host '== RabbitMQ: http://127.0.0.1:15672/ (guest / guest)'
+
 foreach ($s in $services) {
     $dir = Join-Path $root $s.Dir
     if ($Fresh) { Remove-Item (Join-Path $dir $s.Db) -ErrorAction Ignore }
@@ -65,6 +81,7 @@ foreach ($s in $services) {
            "`$env:SERVICE_NAME = '$($s.Name)'; " +
            "`$env:SERVICE_PORT = '$($s.Port)'; " +
            "`$env:CACHE_PREFIX = 'lab2:fitness-club:$($s.Dir)'; " +
+           "`$env:RABBITMQ_URL = 'amqp://guest:guest@127.0.0.1:5672/%2F'; " +
            "& '.\.venv\Scripts\python.exe' -m uvicorn app.main:app --port $($s.Port)"
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
     Start-Process powershell -ArgumentList '-NoExit', '-EncodedCommand', $encoded

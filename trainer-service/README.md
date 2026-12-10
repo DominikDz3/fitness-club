@@ -118,22 +118,22 @@ Wszystkie warunki są sprawdzane w jednej transakcji przed zapisem; wyjątek pow
 
 ## 3. Kontrakt API
 
-| Metoda | Ścieżka                                          | Znaczenie                                            | Sukces                | Błędy         |
-|--------|--------------------------------------------------|------------------------------------------------------|-----------------------|---------------|
-| GET    | `/health`                                        | Status i nazwa usługi                                | 200                   | -             |
-| GET    | `/trainers`                                      | Lista trenerów                                       | 200                   | -             |
-| GET    | `/trainers/{trainer_id}`                         | Szczegóły trenera (cache, nagłówek `X-Cache`)        | 200                   | 404           |
-| POST   | `/trainers`                                      | Dodanie trenera                                      | 201                   | 422           |
-| PATCH  | `/trainers/{trainer_id}/status`                  | Aktywacja / dezaktywacja                             | 200                   | 404, 409, 422 |
-| GET    | `/trainers/{trainer_id}/availability`            | Bloki dostępności trenera                            | 200 (także `[]`)      | 404           |
-| POST   | `/trainers/{trainer_id}/availability`            | Dodanie bloku dostępności                            | 201                   | 404, 409, 422 |
-| POST   | `/trainers/{trainer_id}/reservations`            | Rezerwacja terminu pod zajęcia (Class Service)       | 201 (ponowienie: 200) | 404, 409, 422 |
-| DELETE | `/trainers/{trainer_id}/reservations/{class_id}` | Zwolnienie rezerwacji (odwołanie zajęć, kompensacja) | 204 (także gdy brak)  | -             |
-| GET    | `/trainers/{trainer_id}/schedule`                | Kalendarz trenera: sesje i zajęcia w kolejności      | 200 (także `[]`)      | 404           |
-| GET    | `/sessions`                                      | Lista treningów personalnych                         | 200                   | -             |
-| GET    | `/sessions/{session_id}`                         | Szczegóły treningu                                   | 200                   | 404           |
-| POST   | `/sessions`                                      | Umówienie treningu                                   | 201                   | 404, 409, 422 |
-| PATCH  | `/sessions/{session_id}/cancel`                  | Odwołanie treningu                                   | 200                   | 404, 409      |
+| Metoda | Ścieżka                                          | Znaczenie                                                                            | Sukces                | Błędy                   |
+|--------|--------------------------------------------------|--------------------------------------------------------------------------------------|-----------------------|-------------------------|
+| GET    | `/health`                                        | Status i nazwa usługi                                                                | 200                   | -                       |
+| GET    | `/trainers`                                      | Lista trenerów                                                                       | 200                   | -                       |
+| GET    | `/trainers/{trainer_id}`                         | Szczegóły trenera (cache, nagłówek `X-Cache`)                                        | 200                   | 404                     |
+| POST   | `/trainers`                                      | Dodanie trenera                                                                      | 201                   | 422                     |
+| PATCH  | `/trainers/{trainer_id}/status`                  | Aktywacja / dezaktywacja                                                             | 200                   | 404, 409, 422           |
+| GET    | `/trainers/{trainer_id}/availability`            | Bloki dostępności trenera                                                            | 200 (także `[]`)      | 404                     |
+| POST   | `/trainers/{trainer_id}/availability`            | Dodanie bloku dostępności                                                            | 201                   | 404, 409, 422           |
+| POST   | `/trainers/{trainer_id}/reservations`            | Rezerwacja terminu pod zajęcia (Class Service)                                       | 201 (ponowienie: 200) | 404, 409, 422           |
+| DELETE | `/trainers/{trainer_id}/reservations/{class_id}` | Zwolnienie rezerwacji (odwołanie zajęć, kompensacja)                                 | 204 (także gdy brak)  | -                       |
+| GET    | `/trainers/{trainer_id}/schedule`                | Kalendarz trenera: sesje i zajęcia w kolejności                                      | 200 (także `[]`)      | 404                     |
+| GET    | `/sessions`                                      | Lista treningów personalnych                                                         | 200                   | -                       |
+| GET    | `/sessions/{session_id}`                         | Szczegóły treningu                                                                   | 200                   | 404                     |
+| POST   | `/sessions`                                      | Umówienie treningu. Po zapisie publikuje PersonalSessionBooked (nagłówek X-Event_id) | 201                   | 404, 409, 422, 502, 503 |
+| PATCH  | `/sessions/{session_id}/cancel`                  | Odwołanie treningu                                                                   | 200                   | 404, 409                |
 
 Pola żądań:
 - `POST /trainers` - `name` (`str`, 1–100), `specialization` (`str`, 1–50).
@@ -254,7 +254,7 @@ Testy: `test_health.py` (1), `test_trainers.py` (8), `test_availability.py` (10)
 
 Kalendarz trenera (`test_reservations.py`): rezerwacja i odczyt kalendarza, ponowienie bez duplikatu (200), ten sam `class_id` z innym terminem (409), kolizja zajęć z sesją i sesji z zajęciami (409, stan bez zmian), dwa nakładające się zajęcia (409), poza dostępnością (409), trener nieaktywny / nieistniejący (409 / 404), zły `class_id` (422), zwolnienie idempotentne (204 dwa razy, termin znów wolny), blokada dezaktywacji, rezerwacja przetrwała restart.
  
-Wynik testów (`.\.venv\Scripts\python.exe -m pytest -q`): `61 passed`.
+Wynik testów (`.\.venv\Scripts\python.exe -m pytest -q`): `67 passed`.
 
 ## 5. Porównanie architektur
 

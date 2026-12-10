@@ -151,6 +151,13 @@ class TrainerRepository:
                 result = Session.model_validate(row)
         return result
 
+    def delete_session(self, session_id: str) -> None:
+        """Kompensacja po nieudanej publikacji zdarzenia - usuwa sesję zapisaną chwilę wcześniej."""
+        with self.sessions.begin() as db:
+            row = db.get(SessionRow, session_id)
+            if row is not None:
+                db.delete(row)
+
     def cancel_session(self, session_id: str) -> Session:
         with self.sessions.begin() as db:
             row = self._session_row(db, session_id)

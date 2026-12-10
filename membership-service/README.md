@@ -91,7 +91,8 @@ Model `Membership`:
 - `type` - wymagane, jedna z wartości `open`, `morning`, `gym_only`,
 - `valid_from`, `valid_to` — daty `RRRR-MM-DD`, wymagane, `valid_to` musi być późniejsze niż `valid_from`,
 - `status` - nadaje serwer: `active`, `suspended` albo `expired`; nowy karnet ma `active`,
-- `suspended_until` - data końca zawieszenia albo `null`.
+- `suspended_until` - data końca zawieszenia albo `null`,
+- `sessions_booked` - liczba treningów personalnych umówionych na karnet; nadaje serwer, zwiększa ją zdarzenie `PersonalSessionBooked` z Trainer Service (LAB5).
 
 Dane początkowe (tworzone przy każdym starcie a od LAB2 wstawiane tylko do pustej bazy):
 - `M-001` - członek `U-100`, `open`, 2026-10-01 – 2026-12-31, `active`,
@@ -121,6 +122,7 @@ Repozytorium sprawdza to przy każdym odczycie i zapisie karnetu (`_refresh_stat
 | POST | `/memberships` | Utworzenie karnetu | 201 | 409, 422 |
 | PATCH | `/memberships/{membership_id}/suspend` | Zawieszenie karnetu | 200 | 404, 409, 422 |
 | PATCH | `/memberships/{membership_id}/resume` | Wznowienie karnetu | 200 | 404, 409 |
+| POST | `/memberships/consume-events` | Pobranie i przetworzenie zdarzeń z kolejki `membership.session-events` (LAB5) | 200 | 500, 503 |
 
 Pola żądań:
 - `POST /memberships` — body: `member_id` (`str`, 1–50 znaków), `type` (`open` | `morning` | `gym_only`), `valid_from` (data), `valid_to` (data, późniejsza niż `valid_from`); wszystkie wymagane.
@@ -391,6 +393,6 @@ Ograniczenia:
 
 ### 8.6. Autorzy, AI i kolejny etap
 
-- Wkład: Dominik — usługa i dokumentacja LAB1; Julia — LAB2: baza SQLite, cache Redis, testy, ręczne scenariusze i dokumentacja LAB2.
+- Wkład: Dominik — cał usługa oprócz LAB2 i dokumentacja; Julia — LAB2: baza SQLite, cache Redis, testy, ręczne scenariusze i dokumentacja LAB2.
 - AI: Claude (Anthropic) — szkic fragmentów kodu bazy, cache, testów LAB2 i README; `database.py` i `cache.py` z paczki LAB2 bez zmian. Weryfikacja: `pytest -q` (`16 passed`), ręczne scenariusze z 8.3, przeczytanie i omówienie kodu.
 - Kolejny etap: rejestracja Membership Service w Eurece (LAB3). Druga usługa bez zmian w planie: Trainer Service (sekcja 1.5).
