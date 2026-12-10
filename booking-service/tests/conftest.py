@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 from redis.exceptions import ConnectionError
 
 from app.main import create_app
+from app.messaging import InMemoryEventBroker
 
 NOW = datetime(2026, 11, 30, 12, 0)
 CACHE_PREFIX = "lab2:test:booking-service"
@@ -114,6 +115,16 @@ def fake_eureka():
     return FakeEurekaClient()
 
 
+@pytest.fixture(autouse=True)
+def no_real_rabbitmq(monkeypatch):
+    monkeypatch.setattr("app.main.RabbitEventBroker", InMemoryEventBroker)
+
+
+@pytest.fixture
+def broker():
+    return InMemoryEventBroker()
+
+
 
 
 @pytest.fixture(autouse=True)
@@ -133,7 +144,8 @@ def fake_redis():
 
 
 @pytest.fixture
-def client(db_url, fake_redis, fake_eureka):
-    app = create_app(database_url=db_url, redis_client=fake_redis, now=lambda: NOW, eureka_client=fake_eureka)
+def client(db_url, fake_redis, fake_eureka, broker):
+    app = create_app(database_url=db_url, redis_client=fake_redis, now=lambda: NOW, eureka_client=fake_eureka,
+                     event_broker=broker)
     with TestClient(app) as test_client:
         yield test_client

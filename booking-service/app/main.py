@@ -1,23 +1,41 @@
 import os
+import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
-from app import db_models  # noqa: F401  rejestruje tabele w Base.metadata
+from app import db_models
 from app.cache import JsonCache, make_redis
 from app.database import Base, make_database
 from app.eligibility import check_booking_allowed
 from app.eureka import create_eureka_client
+from app.messaging import BrokerUnavailableError, RabbitEventBroker
 from app.models import Booking, BookingCreate
 from app.repository import BookingRepository, Conflict, NotFound
 
 SERVICE_NAME = "booking-service"
 
+ROUTING_KEY = "booking.created"
+EVENT_TYPE = "BookingCreated"
 
-def create_app(database_url=None, redis_client=None, now=None, eureka_client=None) -> FastAPI:
+
+def booking_created_event(booking: Booking) -> dict:
+    return {
+        "event_id": f"evt-{uuid.uuid4().hex[:12]}",
+        "event_type": EVENT_TYPE,
+        "booking_id": booking.id,
+        "class_id": booking.class_id,
+        "membership_id": booking.membership_id,
+        "status": booking.status,
+        "occurred_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def create_app(database_url=None, redis_client=None, now=None, eureka_client=None,
+               event_broker=None) -> FastAPI:
     @asynccontextmanager
     async def storage_lifespan(app):
         engine, sessions = make_database(
@@ -51,17 +69,22 @@ def create_app(database_url=None, redis_client=None, now=None, eureka_client=Non
                 engine.dispose()
 
     eureka = eureka_client if eureka_client is not None else create_eureka_client("BOOKING-SERVICE", 8104)
+    broker = event_broker if event_broker is not None else RabbitEventBroker()
 
     @asynccontextmanager
     async def lifespan(app):
         # baza i Redis -> rejestracja w Eurece -> obsługa żądań -> wyrejestrowanie -> zamknięcie bazy i Redis.
         async with storage_lifespan(app):
             app.state.eureka_client = eureka
+            app.state.event_broker = broker
             await eureka.start()
             try:
                 yield
             finally:
-                await eureka.stop()
+                try:
+                    await eureka.stop()
+                finally:
+                    broker.close()
 
 
     app = FastAPI(title="Booking Service", version="0.3.0", lifespan=lifespan)
@@ -100,14 +123,24 @@ def create_app(database_url=None, redis_client=None, now=None, eureka_client=Non
         return payload
 
     @app.post("/bookings", response_model=Booking, status_code=201)
-    async def create_booking(payload: BookingCreate, request: Request):
+    async def create_booking(payload: BookingCreate, request: Request, response: Response):
+
         group_class = await check_booking_allowed(request.app.state.eureka_client, payload)
-        return await run_in_threadpool(repo(request).create_booking, payload, group_class.capacity)
+        booking = await run_in_threadpool(repo(request).create_booking, payload, group_class.capacity)
+
+        event = booking_created_event(booking)
+        try:
+            await run_in_threadpool(request.app.state.event_broker.publish, ROUTING_KEY, event)
+        except BrokerUnavailableError as exc:
+            await run_in_threadpool(repo(request).delete_booking, booking.id)
+            raise HTTPException(status_code=503, detail="RabbitMQ broker is unavailable") from exc
+
+        response.headers["X-Event-Id"] = event["event_id"]
+        return booking
 
     @app.patch("/bookings/{booking_id}/cancel", response_model=Booking)
     def cancel_booking(booking_id: str, request: Request):
         cancelled, promoted_id = repo(request).cancel_booking(booking_id)
-        # najpierw commit w bazie, potem unieważnienie obu zmienionych zapisów
         request.app.state.cache.delete(booking_id)
         if promoted_id is not None:
             request.app.state.cache.delete(promoted_id)

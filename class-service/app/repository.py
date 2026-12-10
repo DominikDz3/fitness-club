@@ -4,7 +4,7 @@ from datetime import datetime
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
-from app.db_models import GroupClassRow
+from app.db_models import GroupClassRow, ProcessedEventRow
 from app.models import GroupClass, GroupClassCreate
 
 SEED_CLASSES = [
@@ -51,7 +51,6 @@ class ClassRepository:
             return GroupClass.model_validate(self._class_row(db, class_id))
 
     def next_class_id(self) -> str:
-        # Identyfikator jest potrzebny przed zapisem, bo Trainer Service rezerwuje termin pod konkretne class_id.
         with self.sessions() as db:
             return self._next_id(db)
 
@@ -65,7 +64,6 @@ class ClassRepository:
         return result
 
     def check_status_change(self, class_id: str, new_status: str) -> GroupClass:
-        """Sprawdza bez zapisu, czy zmiana statusu jest dozwolona (404 / 409)."""
         with self.sessions() as db:
             row = self._class_row(db, class_id)
             if new_status not in ALLOWED_TRANSITIONS[row.status]:
@@ -81,6 +79,26 @@ class ClassRepository:
             row.status = new_status
             result = GroupClass.model_validate(row)
         return result
+
+    # --- LAB5: zdarzenie BookingCreated z Booking Service ---
+
+    def apply_booking_created(self, event_id: str, class_id: str, event_type: str) -> bool:
+
+        try:
+            with self.sessions.begin() as db:
+                if db.get(ProcessedEventRow, event_id) is not None:
+                    return False
+                row = self._class_row(db, class_id)
+                row.bookings_count += 1
+                db.add(ProcessedEventRow(event_id=event_id, event_type=event_type,
+                                         class_id=class_id, processed_at=datetime.now()))
+            return True
+        except IntegrityError:
+            return False
+
+    def processed_events_count(self) -> int:
+        with self.sessions() as db:
+            return db.scalar(select(func.count()).select_from(ProcessedEventRow))
 
     @staticmethod
     def _class_row(db, class_id: str) -> GroupClassRow:

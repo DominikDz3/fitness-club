@@ -95,6 +95,12 @@ class BookingRepository:
                 result = Booking.model_validate(row)
         return result
 
+    def delete_booking(self, booking_id: str) -> None:
+        with self.sessions.begin() as db:
+            row = db.get(BookingRow, booking_id)
+            if row is not None:
+                db.delete(row)
+
     def cancel_booking(self, booking_id: str) -> tuple[Booking, str | None]:
         with self.sessions.begin() as db:
             row = self._row(db, booking_id)

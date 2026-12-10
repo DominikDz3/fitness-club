@@ -42,3 +42,4 @@ class GroupClass(BaseModel):
     ends_at: datetime
     capacity: int
     status: ClassStatus
+    bookings_count: int = 0
