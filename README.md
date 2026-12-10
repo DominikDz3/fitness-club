@@ -444,11 +444,14 @@ Uruchomienie przez `start.ps1` (Redis, Eureka, cztery usługi, bramka), żądani
 
 ### Autorzy i ciągłość projektu z LAB1–LAB4
 
-- **Wkład:** Dominik — zdarzenie `PersonalSessionBooked` (Trainer publikuje, Membership konsumuje), testy, scenariusze awarii, RabbitMQ w `start.ps1`.
-- **Ciągłość:** SQLite i Redis (LAB2), Eureka i wywołanie Trainer → Membership (LAB3), bramka i trasy (LAB4) bez zmian. Konsumpcja idzie przez istniejącą trasę `memberships` (`POST /api/memberships/consume-events`).
-- **Zmienione pliki:** `app/messaging.py` (z `lab5-support`), `requirements.txt` (`pika`), `app/main.py`, `tests/conftest.py` i nowe `tests/test_session_events.py` w Membership i Trainer; `app/db_models.py`, `app/repository.py`, `app/models.py` w Membership; `app/repository.py` w Trainer; `tests/integration/test_rabbitmq_membership_trainer.py`; `start.ps1`.
+- **Wkład:** Dominik — zdarzenie `PersonalSessionBooked` (Trainer publikuje, Membership konsumuje), testy, scenariusze awarii, RabbitMQ w `start.ps1`. Julia — zdarzenie `BookingCreated` (Booking publikuje, Class konsumuje), testy jednostkowe i integracyjne, scenariusze awarii dla tej pary.
+- **Ciągłość:** SQLite i Redis (LAB2), Eureka i wywołania Trainer → Membership, Booking → Class/Membership (LAB3), bramka i trasy (LAB4) bez zmian. Konsumpcja idzie przez istniejące trasy: `memberships` (`POST /api/memberships/consume-events`) i `classes` (`POST /api/classes/consume-events` pasuje do wzorca `/api/classes/*`).
+- **Zmienione pliki (Dominik):** `app/messaging.py` (z `lab5-support`), `requirements.txt` (`pika`), `app/main.py`, `tests/conftest.py` i nowe `tests/test_session_events.py` w Membership i Trainer; `app/db_models.py`, `app/repository.py`, `app/models.py` w Membership; `app/repository.py` w Trainer; `tests/integration/test_rabbitmq_membership_trainer.py`; `start.ps1`.
+- **Zmienione pliki (Julia):** `app/messaging.py`, `requirements.txt` (`pika`), `app/main.py`, `app/repository.py`, `tests/conftest.py` i nowe `tests/test_booking_events.py` w Booking i Class; `app/db_models.py`, `app/models.py` w Class; `tests/integration/test_rabbitmq_class_booking.py`.
 
 ### Projekt komunikacji asynchronicznej i kontrakt zdarzenia
+
+#### Para 1: Trainer → Membership (`PersonalSessionBooked`)
 
 | Element kontraktu | Wartość we własnym projekcie | Uzasadnienie projektowe |
 |---|---|---|
@@ -488,16 +491,61 @@ flowchart LR
     M -->|"DEL klucza karnetu"| R[("Redis")]
 ```
 
+#### Para 2: Booking → Class (`BookingCreated`)
+
+| Element kontraktu | Wartość we własnym projekcie | Uzasadnienie projektowe |
+|---|---|---|
+| Usługa publikująca (Producent) | Booking Service (`BOOKING-SERVICE`, `:8104`) | to Booking zapisuje rezerwację i jako jedyny wie, że zapis na zajęcia został przyjęty |
+| Operacja wyzwalająca publikację | `POST /bookings` (przez bramkę `POST /api/bookings`) po commicie | zdarzenie opisuje fakt, który już nastąpił (`confirmed` albo `waitlisted`) |
+| Nazwa zdarzenia domenowego (`event_type`) | `BookingCreated` | nazwa w czasie przeszłym — fakt, nie polecenie |
+| Nazwa exchange i typ (`topic` / `direct`) | `pawoom.events`, `topic`, `durable=True` | ten sam wspólny wymiennik co para 1; `topic` pozwala dodać np. `booking.cancelled` bez zmian w konfiguracji |
+| Klucz routingu (`routing_key`) | `booking.created` | kategoria `booking` + typ `created` |
+| Nazwa kolejki (`queue`) | `class.booking-events`, `durable=True` | kolejka należy do konsumenta; deklaruje ją i wiąże Class przy starcie (i przy każdej konsumpcji) |
+| Usługa odbierająca (Konsument) | Class Service (`:8103`), `POST /classes/consume-events` | właściciel zajęć i ich danych prezentowanych klientom |
+| Skutek biznesowy po odebraniu zdarzenia | `bookings_count += 1` na zajęciach, zapis `event_id` w tabeli `processed_events`, `DEL` klucza zajęć w Redis | przy zajęciach widać, ile zapisów przyjęto (z listą oczekujących), bez odpytywania Booking przy każdym odczycie |
+
+Przykład wiadomości z weryfikacji (rezerwacja `B-013` na zajęcia `C-016`):
+
+```json
+{"event_id": "evt-38d14da32780", "event_type": "BookingCreated", "booking_id": "B-013",
+ "class_id": "C-016", "membership_id": "M-016", "status": "confirmed",
+ "occurred_at": "2026-12-10T20:33:44+00:00"}
+```
+
+- **Sync vs async:** sprawdzenie zajęć (Class) i karnetu (Membership) przy `POST /bookings` zostaje synchroniczne (LAB3) — od odpowiedzi zależy, czy rezerwacja powstanie (`404`/`409`) i z jakim statusem (`confirmed`/`waitlisted`). Zwiększenie licznika zapisów w Class to skutek już podjętej decyzji, więc nie musi blokować klienta — idzie zdarzeniem.
+- **Kolejność w producencie:** walidacja Pydantic (422) → zajęcia w Class i karnet w Membership (404/409/502/503) → reguła duplikatu i commit w SQLite (409) → `publish`. Odrzucona operacja nie publikuje niczego (brak nagłówka `X-Event-Id`). Gdy publikacja się nie uda (`BrokerUnavailableError`), rezerwacja jest usuwana (`delete_booking`, kompensacja) i klient dostaje 503 — może bezpiecznie ponowić żądanie. Ryzyko jak w parze 1: awaria procesu między commitem a publikacją → produkcyjnie *Transactional Outbox*.
+- **Idempotentność:** jedna transakcja SQLite w Class: sprawdzenie `event_id` w `processed_events` → `bookings_count += 1` → zapis `event_id` (klucz główny; równoległy duplikat kończy się `IntegrityError` i jest traktowany jak już przetworzony). Duplikat jest potwierdzany (ACK) bez zmiany stanu, `DEL` klucza zajęć w Redis tylko po zastosowanym zdarzeniu.
+- **Odbiór:** `basic_get(auto_ack=False)`, `basic_ack` po commicie. Błąd zapisu → `basic_nack(requeue=True)`, endpoint zwraca 500, wiadomość czeka na ponowienie. Wiadomość bez `event_id`/`class_id` albo dla nieistniejących zajęć jest potwierdzana i pomijana z wpisem w logu; nie-JSON → `basic_nack(requeue=False)`. *Tolerant reader* — nieznane pola są ignorowane, więc producent może dodawać pola bez łamania konsumenta.
+- **Saga — choreografia:** Booking nie wie, kto słucha `booking.created`; Class reaguje samodzielnie. Ograniczenie: nie ma jeszcze zdarzenia `BookingCancelled`, więc anulowanie rezerwacji nie zmniejsza `bookings_count` (licznik pokazuje przyjęte zapisy).
+- **Migracja:** baza Class z LAB4 dostaje kolumnę `bookings_count` (domyślnie 0) i tabelę `processed_events` przy starcie (`upgrade_schema`), bez kasowania danych.
+
+```mermaid
+flowchart LR
+    K["Klient"] -->|"POST /api/bookings"| G["API Gateway :8080"]
+    G -->|"lb://BOOKING-SERVICE"| B["Booking :8104"]
+    B -->|"krok 1: GET /classes/id i /memberships/id (sync, LAB3)"| C["Class :8103"]
+    B -->|"krok 2: commit"| BDB[("booking.db")]
+    B -->|"krok 3: publish booking.created"| X["Exchange pawoom.events (topic)"]
+    X -->|"binding booking.created"| Q["Queue class.booking-events"]
+    K -->|"POST /api/classes/consume-events"| G
+    G -->|"lb://CLASS-SERVICE"| C
+    Q -->|"basic_get + ACK"| C
+    C -->|"bookings_count + processed_events"| CDB[("class.db")]
+    C -->|"DEL klucza zajęć"| R[("Redis")]
+```
+
 ### Uruchomienie, konfiguracja i zatrzymanie środowiska
 
 - **Wersje:** Python 3.12+, `pika>=1.3,<2.0`, RabbitMQ `rabbitmq:3.13-management-alpine` (kontener `lab5-rabbitmq`).
 - **Zmienne:** `RABBITMQ_URL=amqp://guest:guest@127.0.0.1:5672/%2F` (domyślna), reszta jak w LAB2–LAB4. Porty: `5672` (AMQP), `15672` (panel, `guest`/`guest`).
-- **Start:** `start.ps1` uruchamia kolejno Redis, RabbitMQ (czeka, aż broker odpowiada), Eurekę, usługi i bramkę, a w każdej usłudze doinstalowuje zależności (`pika`). Membership musi wystartować przed pierwszą publikacją — wiąże kolejkę; wiadomość wysłana na wymiennik bez powiązanej kolejki przepada. Baza z LAB4 dostaje kolumnę `sessions_booked` przy starcie (`upgrade_schema`), bez kasowania danych.
+- **Start:** `start.ps1` uruchamia kolejno Redis, RabbitMQ (czeka, aż broker odpowiada), Eurekę, usługi i bramkę, a w każdej usłudze doinstalowuje zależności (`pika`). Konsumenci (Membership, Class) muszą wystartować przed pierwszą publikacją — wiążą swoje kolejki; wiadomość wysłana na wymiennik bez powiązanej kolejki przepada. Bazy z LAB4 dostają nowe kolumny przy starcie (`sessions_booked` w Membership, `bookings_count` w Class — `upgrade_schema`), bez kasowania danych.
 - **Testy jednostkowe** (w katalogu usługi, `InMemoryEventBroker`, bez RabbitMQ): `.\.venv\Scripts\python.exe -m pytest -q`
 - **Testy integracyjne** (katalog główny, wszystko uruchomione): `.\.venv\Scripts\python.exe -m pytest tests\integration -q`
 - **Zatrzymanie:** `Ctrl+C` w oknach, `docker stop lab5-rabbitmq lab2-redis`, `docker compose down` w `lab3-support`.
 
 ### Wyniki weryfikacji i eksperymentów awarii
+
+#### Para 1: Trainer → Membership
 
 | Scenariusz | Stan początkowy i działanie | Oczekiwany wynik | Rzeczywisty status HTTP, stan kolejki RabbitMQ i stan danych | Wniosek techniczny |
 |---|---|---|---|---|
@@ -508,8 +556,22 @@ flowchart LR
 | Zatrzymany konsument podczas publikacji — buforowanie w kolejce i późniejsze przetworzenie | `Ctrl+C` w Membership; publikacja przez panel; restart; konsumpcja | `POST /api/sessions` → 503 (sync); wiadomość `Ready: 1`; po restarcie przetworzona, `Ready: 0` | `Ctrl+C` w Membership; `POST /api/sessions` → 201 `S-009` (Membership jeszcze się zamykał, gdy przyszło żądanie) + publikacja przez panel → kolejka `Ready: 2` przy wyłączonym konsumencie; po restarcie `consume-events` przez bramkę 503 przez ok. 15 s (odświeżenie rejestru), potem 200 `consumed_messages: 2`; `Ready: 0`; `sessions_booked` 2 → 4 | wiadomości czekają w trwałej kolejce i nic nie ginie; w odróżnieniu od wywołania synchronicznego (LAB3: 503) awaria konsumenta nie blokuje producenta |
 | Zatrzymany broker RabbitMQ podczas próby publikacji lub odbierania i przetwarzania | `docker stop lab5-rabbitmq`; `POST /api/sessions`; konsumpcja; `docker start` | 503 i 503; liczba sesji bez zmian; po starcie znów 201 i 200 | `docker stop lab5-rabbitmq`: `POST /api/sessions` (11:00–12:00) → 503 `RabbitMQ broker is unavailable` z `X-Gateway`, liczba sesji 9 przed i po; `consume-events` → 503; `docker start` → po ok. 15–20 s to samo żądanie → 201 `S-010`, `X-Event-Id: evt-457d093f96a1`; konsumpcja 200; `GET` → `MISS`, `sessions_booked: 5` | brak brokera to kontrolowane 503 bez częściowego stanu: sesja bez zdarzenia jest usuwana (kompensacja), a broker po starcie potrzebuje chwili, zanim przyjmie połączenia |
 
-- **Testy automatyczne:** Trainer `tests/test_session_events.py` (6) — publikacja po commicie z `routing_key`, polami i `X-Event-Id`; unikalne `event_id`; brak publikacji przy 404/409/422 i przy niedostępnym Membership; broker niedostępny → 503 i sesja usunięta; inne endpointy nie publikują. Membership `tests/test_session_events.py` (9) — kolejka wiązana przy starcie; konsumpcja zmienia licznik i unieważnia cache (`MISS` → `HIT`); duplikat `event_id` stosowany raz; nieznane pola ignorowane; złe zdarzenia potwierdzane bez zmian; broker niedostępny → 503 i wiadomość czeka; błąd zapisu → 500 i wiadomość wraca do kolejki; `event_id` pamiętane po restarcie; stara baza dostaje nową kolumnę. Integracyjne: `tests/integration/test_rabbitmq_membership_trainer.py` (2). Wyniki: Membership `33 passed`, Trainer `67 passed`.
-- **Spójność ostateczna:** między `POST /api/sessions` a konsumpcją karnet pokazuje starą liczbę treningów; konsumpcja jest wyzwalana endpointem, więc opóźnienie zależy od jego wywołania.
+#### Para 2: Booking → Class
+
+Wszystkie żądania przez bramkę `:8080` (odpowiedzi z `X-Gateway: lab4`), na nowych zajęciach `C-016` (T-001, 26.12, pojemność 5) i nowych karnetach `open`. Stan kolejki `class.booking-events` odczytywany z API panelu po ok. 6 s (panel odświeża statystyki co 5 s).
+
+| Scenariusz | Stan początkowy i działanie | Oczekiwany wynik | Rzeczywisty status HTTP, stan kolejki RabbitMQ i stan danych | Wniosek techniczny |
+|---|---|---|---|---|
+| Publikacja zdarzenia po poprawnym zapisie (przez API Gateway `:8080`) | zajęcia w cache; `POST /api/bookings` z aktywnym karnetem | 201, `X-Event-Id`; kolejka `Ready: 1`; `bookings_count` jeszcze 0 | `GET /api/classes/C-016` → `MISS`, potem `HIT`, `bookings_count: 0`; `POST /api/bookings` (`M-016`) → 201 `B-013` `confirmed`, `X-Event-Id: evt-38d14da32780`; kolejka `Ready: 1`; `GET` → `HIT`, `bookings_count: 0` | klient dostaje odpowiedź od razu; do konsumpcji Class pokazuje stary stan (spójność ostateczna) |
+| Odbieranie i przetwarzanie wiadomości z kolejki, `ACK`, aktualizacja stanu i unieważnienie cache Redis | `POST /api/classes/consume-events` | `consumed_messages: 1`; `Ready: 0`; GET → `MISS`, `bookings_count: 1`, potem `HIT` | 200 `consumed_messages: 1`, `unique_events_processed: 9`; kolejka `Ready: 0`; `GET` → `MISS`, `bookings_count: 1`; kolejny → `HIT` | ACK po commicie; `DEL` klucza zajęć po zapisie, więc następny odczyt bierze nowy stan z bazy |
+| Idempotentność — ponowne dostarczenie tego samego `event_id` | 2× „Publish message” w panelu na kolejkę `class.booking-events` (`evt-duplikat-001`, `C-016`, persistent) | `consumed_messages: 2`, `unique_events_processed` +1, licznik +1 | kolejka `Ready: 2`; `consume-events` → 200 `consumed_messages: 2`, `unique_events_processed` 9 → 10; kolejka `Ready: 0`; `bookings_count` 1 → 2 | obie kopie potwierdzone (ACK) i usunięte, skutek zastosowany raz — `event_id` w `processed_events` |
+| Odrzucenie operacji przez walidację (`422`) lub regułę biznesową (`409`) — brak publikacji zdarzenia | ponowna rezerwacja tym samym karnetem; karnet `M-002` (`expired`); `class_id: X-1` | 409, 409, 422; brak `X-Event-Id`; `Ready: 0` | 409 `Member already has an active booking for this class`; 409 `Membership is not active (status 'expired')`; 422 `String should match pattern '^C-\d{3,}$'`; żadna odpowiedź bez `X-Event-Id`; kolejka `Ready: 0`; `bookings_count: 2` bez zmian | publikacja jest dopiero po walidacji, regułach i commicie — odrzucone żądanie niczego nie wysyła |
+| Zatrzymany konsument podczas publikacji — buforowanie w kolejce i późniejsze przetworzenie | `POST /api/bookings`; `Ctrl+C` w Class; odczyt kolejki; restart Class; konsumpcja | wiadomość `Ready: 1` przy wyłączonym konsumencie; po restarcie przetworzona, `Ready: 0` | `POST` → 201 `B-014`, `X-Event-Id: evt-7a90e191c69e`; po `Ctrl+C` w Class dwukrotnie `Ready: 1` (panel: stała linia na 1, `Consumers (0)`); restart `uvicorn`; `POST :8103/classes/consume-events` (bezpośrednio, zanim bramka odświeży rejestr) → 200 `consumed_messages: 1`, `unique_events_processed: 11`; `Ready: 0`; `GET` przez bramkę → `MISS`, `bookings_count: 3` | wiadomość czeka w trwałej kolejce i nie ginie; Booking nie zauważa awarii konsumenta (luźne powiązanie w czasie). Publikacja w czasie, gdy Class już nie działa, nie jest możliwa przez Booking, bo Booking sprawdza zajęcia synchronicznie (LAB3) |
+| Zatrzymany broker RabbitMQ podczas próby publikacji lub odbierania i przetwarzania | `docker stop lab5-rabbitmq`; `POST /api/bookings`; konsumpcja; `docker start` | 503 i 503; liczba rezerwacji bez zmian; po starcie znów 201 i 200 | liczba rezerwacji 14; `POST /api/bookings` (`M-018`) → 503 `RabbitMQ broker is unavailable`, bez `X-Event-Id`; `consume-events` → 503; liczba rezerwacji nadal 14; `GET /api/classes/C-016` → 200 `HIT`, `bookings_count: 3` (odczyt działa bez brokera); `docker start` + 15 s: `consume-events` jeszcze 503 (broker się uruchamiał), to samo `POST` → 201 `B-015`, `X-Event-Id: evt-f3bc9260f1ca`; `Ready: 1`; konsumpcja → 200 `consumed_messages: 1`, `unique_events_processed: 12`; `GET` → `MISS`, `bookings_count: 4` | brak brokera to kontrolowane 503 bez częściowego stanu: rezerwacja bez zdarzenia jest usuwana (kompensacja), więc ponowienie tym samym karnetem przechodzi; broker po starcie potrzebuje kilkunastu sekund |
+
+- **Testy automatyczne — para 1:** Trainer `tests/test_session_events.py` (6) — publikacja po commicie z `routing_key`, polami i `X-Event-Id`; unikalne `event_id`; brak publikacji przy 404/409/422 i przy niedostępnym Membership; broker niedostępny → 503 i sesja usunięta; inne endpointy nie publikują. Membership `tests/test_session_events.py` (9) — kolejka wiązana przy starcie; konsumpcja zmienia licznik i unieważnia cache (`MISS` → `HIT`); duplikat `event_id` stosowany raz; nieznane pola ignorowane; złe zdarzenia potwierdzane bez zmian; broker niedostępny → 503 i wiadomość czeka; błąd zapisu → 500 i wiadomość wraca do kolejki; `event_id` pamiętane po restarcie; stara baza dostaje nową kolumnę. Integracyjne: `tests/integration/test_rabbitmq_membership_trainer.py` (2). Wyniki: Membership `33 passed`, Trainer `67 passed`.
+- **Testy automatyczne — para 2:** Booking `tests/test_booking_events.py` (6) — publikacja po commicie (`routing_key`, pola, `X-Event-Id`); status `waitlisted` w zdarzeniu i unikalne `event_id`; brak publikacji przy 422/404/409 (zajęcia odwołane, karnet `gym_only`, duplikat); niedostępny Class → 503 bez publikacji; broker niedostępny → 503, rezerwacja usunięta, ponowienie → 201; inne endpointy nie publikują. Class `tests/test_booking_events.py` (9) — kolejka wiązana przy starcie; konsumpcja zmienia `bookings_count` i unieważnia cache (`MISS` → `HIT`); duplikat stosowany raz; nieznane pola ignorowane; złe zdarzenia potwierdzane bez zmian; broker niedostępny → 503 i wiadomość czeka; błąd przetwarzania → 500 i wiadomość wraca do kolejki; `event_id` pamiętane po restarcie; baza z LAB4 dostaje kolumnę `bookings_count`. Integracyjne: `tests/integration/test_rabbitmq_class_booking.py` (2) — pełny przepływ przez bramkę oraz brak zmian w Class po odrzuconych rezerwacjach. Wyniki: Booking `52 passed`, Class `48 passed`, wszystkie testy integracyjne (LAB4 + LAB5) `24 passed`.
+- **Spójność ostateczna:** między `POST` a konsumpcją Membership pokazuje starą liczbę treningów, a Class starą liczbę zapisów; konsumpcja jest wyzwalana endpointem, więc opóźnienie zależy od jego wywołania.
 
 ### Wykorzystana dokumentacja techniczna (EK_03) i użycie AI
 
@@ -517,5 +579,7 @@ flowchart LR
 |---|---|---|---|
 | [RabbitMQ — Consumer Acknowledgements and Publisher Confirms](https://www.rabbitmq.com/docs/confirms) (RabbitMQ 3.13) | wiadomość nie może zniknąć, zanim Membership zapisze zmianę w bazie | `basic_get(auto_ack=False)`, `basic_ack` po commicie, `basic_nack(requeue=True)` przy błędzie zapisu; idempotentność po `event_id` (at-least-once) | testy: błąd zapisu → wiadomość w kolejce; duplikat → licznik +1; scenariusz duplikatu w panelu |
 | [RabbitMQ Tutorials — Routing / Topics (Python, pika)](https://www.rabbitmq.com/tutorials/tutorial-five-python) i [Queues — durability](https://www.rabbitmq.com/docs/queues#durability) | producent nie powinien znać kolejki odbiorcy; wiadomości mają przetrwać wyłączenie konsumenta | wymiennik `topic` `pawoom.events`, `queue_bind(..., routing_key="session.booked")`, `durable=True`, `delivery_mode=Persistent` | scenariusz „zatrzymany konsument”: wiadomość `Ready: 1` do czasu konsumpcji |
+| [RabbitMQ — Reliability Guide](https://www.rabbitmq.com/docs/reliability) (RabbitMQ 3.13) | co się dzieje z rezerwacją, gdy broker jest niedostępny w chwili publikacji, i jak obsłużyć ponowne dostarczenie | publikacja po commicie, przy `BrokerUnavailableError` kompensacja `delete_booking` i 503; konsument Class idempotentny (`processed_events`), bo dostarczenie jest „co najmniej raz” | scenariusz „zatrzymany broker”: 503, liczba rezerwacji 14 przed i po, po `docker start` 201; scenariusz duplikatu: `bookings_count` +1 |
+| [FastAPI — Lifespan Events](https://fastapi.tiangolo.com/advanced/events/) (FastAPI ≥ 0.115, wersja z `requirements.txt`) | kolejka Class musi istnieć i być powiązana z wymiennikiem, zanim Booking opublikuje pierwsze zdarzenie; połączenie z brokerem trzeba zamknąć przy wyłączaniu | w `lifespan` Class: `create_all` + `upgrade_schema`, `bind_queue("class.booking-events", "booking.created")` (przy braku brokera tylko ostrzeżenie w logu), `broker.close()` przy zamknięciu | test „kolejka wiązana przy starcie”; po restarcie Class w panelu kolejka `class.booking-events` z bindingiem `booking.created` |
 
-- **AI:** Claude (Anthropic) — szkic producenta, konsumenta, testów.
+- **AI:** Claude (Anthropic) — szkic producentów, konsumentów i testów oraz fragmentów dokumentacji. Kod przejrzany, uruchomiony i zweryfikowany przez autorów: testy jednostkowe i integracyjne oraz scenariusze na żywo z panelem RabbitMQ opisane wyżej.
