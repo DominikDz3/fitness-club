@@ -1,14 +1,18 @@
+import logging
 import os
 from contextlib import asynccontextmanager
+from typing import Any
 
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.concurrency import run_in_threadpool
 
 from app import db_models
 from app.cache import JsonCache, make_redis
 from app.database import Base, make_database
+from app.db_models import upgrade_schema
 from app.eureka import create_eureka_client
+from app.messaging import BrokerUnavailableError, EventHandlerError, RabbitEventBroker
 from app.models import GroupClass, GroupClassCreate
 from app.repository import ClassRepository, Conflict, NotFound
 from app.trainer_client import release_trainer, release_trainer_quietly, reserve_trainer
@@ -16,8 +20,13 @@ from app.trainer_client import release_trainer, release_trainer_quietly, reserve
 
 SERVICE_NAME = "class-service"
 
+QUEUE_NAME = "class.booking-events"
+ROUTING_KEY = "booking.created"
 
-def create_app(database_url=None, redis_client=None, eureka_client=None) -> FastAPI:
+logger = logging.getLogger(__name__)
+
+
+def create_app(database_url=None, redis_client=None, eureka_client=None, event_broker=None) -> FastAPI:
     @asynccontextmanager
     async def storage_lifespan(app):
         engine, sessions = make_database(
@@ -29,6 +38,7 @@ def create_app(database_url=None, redis_client=None, eureka_client=None) -> Fast
                 os.getenv("REDIS_URL", "redis://localhost:6379/0")
             )
             Base.metadata.create_all(engine)
+            upgrade_schema(engine)
             repository = ClassRepository(sessions)
             repository.seed()
             app.state.engine = engine
@@ -49,16 +59,28 @@ def create_app(database_url=None, redis_client=None, eureka_client=None) -> Fast
                 engine.dispose()
 
     eureka = eureka_client if eureka_client is not None else create_eureka_client("CLASS-SERVICE", 8103)
+    broker = event_broker if event_broker is not None else RabbitEventBroker()
+
+    def bind_queue() -> None:
+        broker.bind_queue(QUEUE_NAME, ROUTING_KEY)
 
     @asynccontextmanager
     async def lifespan(app):
         async with storage_lifespan(app):
             app.state.eureka_client = eureka
+            app.state.event_broker = broker
+            try:
+                bind_queue()
+            except BrokerUnavailableError:
+                logger.warning("RabbitMQ unavailable at startup; queue %s not bound yet", QUEUE_NAME)
             await eureka.start()
             try:
                 yield
             finally:
-                await eureka.stop()
+                try:
+                    await eureka.stop()
+                finally:
+                    broker.close()
 
 
     app = FastAPI(title="Class Service", lifespan=lifespan)
@@ -82,6 +104,38 @@ def create_app(database_url=None, redis_client=None, eureka_client=None) -> Fast
     def list_classes(request: Request):
         return repo(request).list_classes()
 
+    def handle_booking_created(event: dict[str, Any], request: Request) -> None:
+        event_id = str(event.get("event_id") or "")
+        class_id = str(event.get("class_id") or "")
+        if not event_id or not class_id:
+            logger.warning("Skipped event without event_id or class_id: %s", event)
+            return
+        try:
+            applied = repo(request).apply_booking_created(
+                event_id, class_id, str(event.get("event_type") or "BookingCreated"))
+        except NotFound:
+            logger.warning("Skipped event %s for unknown class %s", event_id, class_id)
+            return
+        if applied:
+            request.app.state.cache.delete(class_id)
+
+    @app.post("/classes/consume-events")
+    def consume_events(request: Request) -> dict[str, Any]:
+        try:
+            bind_queue()
+            consumed = request.app.state.event_broker.consume_available(
+                QUEUE_NAME, lambda event: handle_booking_created(event, request))
+        except BrokerUnavailableError as exc:
+            raise HTTPException(status_code=503, detail="RabbitMQ broker is unavailable") from exc
+        except EventHandlerError as exc:
+            raise HTTPException(status_code=500,
+                                detail="Event processing failed; message returned to the queue") from exc
+        return {
+            "queue": QUEUE_NAME,
+            "consumed_messages": consumed,
+            "unique_events_processed": repo(request).processed_events_count(),
+        }
+
     @app.get("/classes/{class_id}", response_model=GroupClass)
     def get_class(class_id: str, request: Request, response: Response):
         cache = request.app.state.cache
@@ -98,7 +152,7 @@ def create_app(database_url=None, redis_client=None, eureka_client=None) -> Fast
 
     @app.post("/classes", response_model=GroupClass, status_code=201)
     async def create_class(payload: GroupClassCreate, request: Request):
-        # gdy zapis się nie uda, rezerwacja jest odwoływana (kompensacja)
+        # gdy zapis się nie uda, rezerwacja jest odwoływana
         eureka = request.app.state.eureka_client
         class_id = await run_in_threadpool(repo(request).next_class_id)
         await reserve_trainer(eureka, payload.trainer_id, class_id, payload.starts_at, payload.ends_at)

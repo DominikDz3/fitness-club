@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from redis.exceptions import ConnectionError
 
 from app.main import create_app
+from app.messaging import InMemoryEventBroker
 
 
 CACHE_PREFIX = "lab2:test:class-service"
@@ -118,6 +119,17 @@ def fake_eureka():
     return FakeEurekaClient()
 
 
+@pytest.fixture(autouse=True)
+def no_real_rabbitmq(monkeypatch):
+    # LAB5: żaden test nie łączy się z prawdziwym RabbitMQ
+    monkeypatch.setattr("app.main.RabbitEventBroker", InMemoryEventBroker)
+
+
+@pytest.fixture
+def broker():
+    return InMemoryEventBroker()
+
+
 
 @pytest.fixture(autouse=True)
 def cache_env(monkeypatch):
@@ -136,7 +148,8 @@ def fake_redis():
 
 
 @pytest.fixture
-def client(db_url, fake_redis, fake_eureka):
-    app = create_app(database_url=db_url, redis_client=fake_redis, eureka_client=fake_eureka)
+def client(db_url, fake_redis, fake_eureka, broker):
+    app = create_app(database_url=db_url, redis_client=fake_redis, eureka_client=fake_eureka,
+                     event_broker=broker)
     with TestClient(app) as test_client:
         yield test_client
