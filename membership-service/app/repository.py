@@ -1,9 +1,9 @@
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
-from app.db_models import MembershipRow
+from app.db_models import MembershipRow, ProcessedEventRow
 from app.models import Membership, MembershipCreate
 
 CURRENT_STATUSES = ("active", "suspended")
@@ -109,6 +109,30 @@ class MembershipRepository:
             row.suspended_until = None
             result = Membership.model_validate(row)
         return result
+
+    # --- LAB5: zdarzenie PersonalSessionBooked z Trainer Service ---
+
+    def apply_session_booked(self, event_id: str, membership_id: str, event_type: str) -> bool:
+        """Zwiększa licznik treningów raz na event_id. Zwraca False dla duplikatu.
+
+        Sprawdzenie duplikatu, zmiana licznika i zapis event_id są w jednej transakcji:
+        albo zapisze się wszystko, albo nic.
+        """
+        try:
+            with self.sessions.begin() as db:
+                if db.get(ProcessedEventRow, event_id) is not None:
+                    return False
+                row = self._get_row(db, membership_id)
+                row.sessions_booked += 1
+                db.add(ProcessedEventRow(event_id=event_id, event_type=event_type,
+                                         membership_id=membership_id, processed_at=datetime.now()))
+            return True
+        except IntegrityError:
+            return False   # to samo event_id zapisane w międzyczasie przez równoległe przetwarzanie
+
+    def processed_events_count(self) -> int:
+        with self.sessions() as db:
+            return db.scalar(select(func.count()).select_from(ProcessedEventRow))
 
     @staticmethod
     def _get_row(db, membership_id: str) -> MembershipRow:
