@@ -57,6 +57,44 @@ services:
       retries: 12
       start_period: 20s
 
+  # ---------- usługi domenowe (Dominik) ----------
+  membership-service:
+    <<: *python-service
+    build:
+      context: ./membership-service
+    container_name: fc-membership-service
+    expose:
+      - "8101"
+    environment:
+      <<: *common-env
+      SERVICE_NAME: MEMBERSHIP-SERVICE
+      SERVICE_PORT: "8101"
+      INSTANCE_HOST: membership-service
+      INSTANCE_IP: membership-service
+      DATABASE_URL: sqlite:////data/app.db
+      CACHE_PREFIX: lab6:fitness-club:membership-service
+    volumes:
+      - membership_data:/data
+
+  trainer-service:
+    <<: *python-service
+    build:
+      context: ./trainer-service
+    container_name: fc-trainer-service
+    expose:
+      - "8102"
+    environment:
+      <<: *common-env
+      SERVICE_NAME: TRAINER-SERVICE
+      SERVICE_PORT: "8102"
+      INSTANCE_HOST: trainer-service
+      INSTANCE_IP: trainer-service
+      DATABASE_URL: sqlite:////data/trainer.db
+      CACHE_PREFIX: lab6:fitness-club:trainer-service
+    volumes:
+      - trainer_data:/data
+
+  # ---------- usługi domenowe (Julia) ----------
   class-service:
     <<: *python-service
     build:
@@ -107,6 +145,10 @@ services:
     depends_on:
       eureka:
         condition: service_healthy
+      membership-service:
+        condition: service_started
+      trainer-service:
+        condition: service_started
       class-service:
         condition: service_started
       booking-service:
@@ -114,5 +156,7 @@ services:
 
 volumes:
   rabbitmq_data:
+  membership_data:
+  trainer_data:
   class_data:
   booking_data:

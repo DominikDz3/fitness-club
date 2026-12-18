@@ -8,4 +8,5 @@ __pycache__/
 *.db-wal
 *.db-shm
 gateway/target
-.envtarget/
+.env
+target/
