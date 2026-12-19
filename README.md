@@ -583,3 +583,144 @@ Wszystkie żądania przez bramkę `:8080` (odpowiedzi z `X-Gateway: lab4`), na n
 | [FastAPI — Lifespan Events](https://fastapi.tiangolo.com/advanced/events/) (FastAPI ≥ 0.115, wersja z `requirements.txt`) | kolejka Class musi istnieć i być powiązana z wymiennikiem, zanim Booking opublikuje pierwsze zdarzenie; połączenie z brokerem trzeba zamknąć przy wyłączaniu | w `lifespan` Class: `create_all` + `upgrade_schema`, `bind_queue("class.booking-events", "booking.created")` (przy braku brokera tylko ostrzeżenie w logu), `broker.close()` przy zamknięciu | test „kolejka wiązana przy starcie”; po restarcie Class w panelu kolejka `class.booking-events` z bindingiem `booking.created` |
 
 - **AI:** Claude (Anthropic) — szkic producentów, konsumentów i testów oraz fragmentów dokumentacji. Kod przejrzany, uruchomiony i zweryfikowany przez autorów: testy jednostkowe i integracyjne oraz scenariusze na żywo z panelem RabbitMQ opisane wyżej.
+
+## Etap LAB6 — konteneryzacja systemu mikrousługowego (Docker / Docker Compose)
+
+### Autorzy i kompletność systemu z LAB1–LAB6
+
+- **Autorzy i wkład:**
+  - **Julia** — usługi **Class** (`class-service`) i **Booking** (`booking-service`): ich `Dockerfile`, `.dockerignore` i bloki w `compose.yaml`; wspólna baza konteneryzacji: Eureka w repozytorium (`eureka-server/` z `Dockerfile`), `gateway/Dockerfile`, szkielet `compose.yaml` (Eureka, Redis, RabbitMQ z healthcheckami, bramka, wolumeny); przeprowadzenie scenariuszy 1–6 na pełnym systemie i sekcja LAB6 w README.
+  - **Dominik** — usługi **Membership** (`membership-service`) i **Trainer** (`trainer-service`): ich `Dockerfile`, `.dockerignore` i bloki w `compose.yaml` (wolumeny `membership_data`, `trainer_data`, zależności bramki).
+  - Każda osoba ma w projekcie co najmniej dwie własne mikrousługi domenowe (tabela na początku README); Eureka, bramka, Redis i RabbitMQ to infrastruktura wspólna.
+- **Skonteneryzowane komponenty:** `eureka` (LAB3), `redis` (LAB2), `rabbitmq` (LAB5), `membership-service`, `trainer-service`, `class-service`, `booking-service` (LAB1–LAB5), `api-gateway` (LAB4) — razem 8 kontenerów z jednego `compose.yaml`.
+- **Dodane pliki:** `compose.yaml` (katalog główny); `Dockerfile` + `.dockerignore` w `membership-service/`, `trainer-service/`, `class-service/`, `booking-service/`, `gateway/`; `eureka-server/` (kod z `lab3-support` + `Dockerfile` + `.dockerignore`); `target/` w `.gitignore`. **Kod usług bez zmian** — adresy Eureki, Redisa, RabbitMQ, bazy i nazwa instancji już w LAB2–LAB5 były czytane ze zmiennych środowiskowych (`EUREKA_SERVER_URL`, `REDIS_URL`, `RABBITMQ_URL`, `DATABASE_URL`, `INSTANCE_HOST`), a bramka z `SERVER_ADDRESS` i `GATEWAY_EUREKA_URL`.
+
+| Etap | Element systemu | Sposób uruchomienia w LAB1–LAB5 | Sposób uruchomienia i konfiguracji w LAB6 |
+|---|---|---|---|
+| LAB1 | 4 usługi FastAPI | `uvicorn` w osobnych oknach (`start.ps1`), `127.0.0.1:810x` | obraz `python:3.12-slim`, `--host 0.0.0.0`, port z `SERVICE_PORT`, tylko `expose` |
+| LAB2 | SQLite + Redis | pliki `*.db` w katalogu usługi, Redis `docker run lab2-redis` | baza `sqlite:////data/<nazwa>.db` na nazwanym wolumenie, kontener `redis` (`redis://redis:6379/0`) |
+| LAB3 | Eureka + wywołania usługa–usługa | `docker compose` z pakietu `lab3-support` obok repo | `eureka-server/` w repo, kontener `eureka`, usługi rejestrują się pod nazwą usługi Compose (`INSTANCE_HOST`) |
+| LAB4 | Spring Cloud Gateway | `mvn spring-boot:run` na hoście (JDK 21 + Maven) | wieloetapowy `gateway/Dockerfile` (Maven → JRE), jedyny port aplikacji na hoście `127.0.0.1:8080` |
+| LAB5 | RabbitMQ | `docker run lab5-rabbitmq` | kontener `rabbitmq` z wolumenem `rabbitmq_data`, `amqp://guest:guest@rabbitmq:5672/%2F` |
+
+### Architektura kontenerowa, sieć i wolumeny
+
+| Usługa w `compose.yaml` | Obraz / `Dockerfile` | Port wewnętrzny (`expose`) | Port opublikowany na hoście (`ports`) | Zmienne środowiskowe i zależności (`depends_on` / `volumes`) |
+|---|---|---|---|---|
+| `eureka` | `./eureka-server/Dockerfile` (Maven → `eclipse-temurin:21-jre-alpine`) | `8761` | `127.0.0.1:8761:8761` (panel) | healthcheck `wget /eureka/apps` |
+| `redis` | `redis:7-alpine` | `6379` | Brak (sieć wewnętrzna) | healthcheck `redis-cli ping` |
+| `rabbitmq` | `rabbitmq:3.13-management-alpine` | `5672` | `127.0.0.1:15672:15672` (panel) | `RABBITMQ_DEFAULT_USER/PASS=guest`, `hostname: rabbitmq`, wolumen `rabbitmq_data:/var/lib/rabbitmq`, healthcheck `rabbitmq-diagnostics check_port_connectivity` |
+| `membership-service` (Dominik) | `./membership-service/Dockerfile` (`python:3.12-slim`) | `8101` | Brak (sieć wewnętrzna) | `SERVICE_NAME=MEMBERSHIP-SERVICE`, `INSTANCE_HOST=membership-service`, `DATABASE_URL=sqlite:////data/app.db`, `REDIS_URL`, `EUREKA_SERVER_URL`, `RABBITMQ_URL`; wolumen `membership_data:/data`; `depends_on` eureka/redis/rabbitmq `service_healthy` |
+| `trainer-service` (Dominik) | `./trainer-service/Dockerfile` | `8102` | Brak (sieć wewnętrzna) | jak wyżej, `TRAINER-SERVICE`, `sqlite:////data/trainer.db`, wolumen `trainer_data:/data` |
+| `class-service` (Julia) | `./class-service/Dockerfile` | `8103` | Brak (sieć wewnętrzna) | jak wyżej, `CLASS-SERVICE`, `INSTANCE_HOST=class-service`, `sqlite:////data/class.db`, wolumen `class_data:/data` |
+| `booking-service` (Julia) | `./booking-service/Dockerfile` | `8104` | Brak (sieć wewnętrzna) | jak wyżej, `BOOKING-SERVICE`, `INSTANCE_HOST=booking-service`, `sqlite:////data/booking.db`, wolumen `booking_data:/data` |
+| `api-gateway` | `./gateway/Dockerfile` (Maven → `eclipse-temurin:21-jre-alpine`) | `8080` | `127.0.0.1:8080:8080` | `SERVER_ADDRESS=0.0.0.0`, `GATEWAY_EUREKA_URL=http://eureka:8761/eureka/`; `depends_on` eureka `service_healthy` + 4 usługi `service_started` |
+
+Wspólne ustawienia usług Pythona (`restart: unless-stopped`, adresy infrastruktury, `depends_on`) są w jednym bloku `x-python-service` i dołączane kotwicą YAML (`<<: *python-service`), żeby nie powtarzać ich czterokrotnie.
+
+- **`127.0.0.1` a nazwy DNS w sieci Compose:** w kontenerze `127.0.0.1` oznacza ten sam kontener, a nie komputer ani inne usługi. Compose tworzy wspólną sieć, w której każda usługa jest osiągalna pod swoją nazwą (`eureka`, `redis`, `rabbitmq`, `class-service`…). Dlatego usługi dostają `EUREKA_SERVER_URL=http://eureka:8761`, `REDIS_URL=redis://redis:6379/0` itd., a rejestrują się w Eurece z `INSTANCE_HOST=<nazwa usługi>` — bramka i inne usługi łączą się z adresem z rejestru (`class-service:8103`), który Docker zamienia na IP kontenera. Z `localhost` w rejestrze bramka łączyłaby się sama ze sobą.
+- **Dlaczego `0.0.0.0` i co jest ukryte:** proces nasłuchujący na `127.0.0.1` przyjmuje tylko połączenia z wnętrza własnego kontenera, więc bramka (inny kontener) by się nie połączyła — usługi i bramka słuchają na `0.0.0.0`. Na hoście opublikowane są tylko bramka (`8080`) i panele diagnostyczne Eureki (`8761`) i RabbitMQ (`15672`), wszystkie na `127.0.0.1`. Porty usług `8101–8104`, Redis `6379` i AMQP `5672` są tylko w `expose` — dostęp do API wyłącznie przez bramkę.
+- **Trwałość SQLite:** `DATABASE_URL=sqlite:////data/<nazwa>.db` (cztery ukośniki = ścieżka bezwzględna `/data`), a `/data` to nazwany wolumen usługi (`class_data`, `booking_data`, `membership_data`, `trainer_data`). Wolumen żyje niezależnie od kontenera: `docker compose down` usuwa kontenery, dane zostają; czyści je dopiero `docker compose down -v`. Każda usługa ma swój wolumen (*Database per Service*). W `Dockerfile` katalog `/data` należy do użytkownika `appuser`, więc usługa bez uprawnień roota może utworzyć bazę i pliki dziennika SQLite. Analogicznie `rabbitmq_data` zachowuje trwałe kolejki i wiadomości.
+- **Dockerfile usług Pythona:** najpierw `COPY requirements.txt` i `pip install`, potem `COPY app` — zmiana kodu nie unieważnia warstwy z zależnościami (szybka przebudowa). `.dockerignore` wyklucza `.venv`, `tests`, `__pycache__`, `*.db`, więc do obrazu nie trafiają lokalne bazy ani środowisko. `CMD sh -c "exec uvicorn ... --host 0.0.0.0 --port ${SERVICE_PORT}"` — `exec` sprawia, że uvicorn dostaje sygnał zatrzymania od Dockera.
+- **Dockerfile Eureki i bramki (multi-stage):** etap `maven:3.9.9-eclipse-temurin-21` pobiera zależności (`dependency:go-offline`, osobna warstwa) i buduje JAR; obraz końcowy `eclipse-temurin:21-jre-alpine` zawiera tylko JRE i JAR — bez Mavena, kodu źródłowego i repozytorium `.m2`.
+- **Kolejność startu:** usługi startują dopiero, gdy Eureka, Redis i RabbitMQ są zdrowe (`condition: service_healthy`). Dla RabbitMQ healthcheck sprawdza port AMQP (`check_port_connectivity`), bo samo `ping` odpowiada kilka sekund wcześniej, niż broker przyjmuje połączenia — wtedy Membership i Class nie powiązałyby kolejek przy starcie, a zdarzenia opublikowane przed pierwszą konsumpcją by przepadły (zaobserwowane przy pierwszej wersji z `ping`).
+
+```mermaid
+flowchart LR
+    U["Klient / testy (host)"] -->|"127.0.0.1:8080"| GW
+    U -.->|"panel 127.0.0.1:8761"| EU
+    U -.->|"panel 127.0.0.1:15672"| RB
+    subgraph NET["sieć Docker Compose (fitness-club_default)"]
+        GW["api-gateway :8080"]
+        EU["eureka :8761"]
+        RD[("redis :6379")]
+        RB["rabbitmq :5672"]
+        MS["membership-service :8101"]
+        TS["trainer-service :8102"]
+        CS["class-service :8103"]
+        BS["booking-service :8104"]
+        GW -->|"lb:// z rejestru"| MS & TS & CS & BS
+        GW -.->|"pobiera rejestr"| EU
+        MS & TS & CS & BS -.->|"rejestracja INSTANCE_HOST"| EU
+        TS -->|"sync: karnet"| MS
+        CS -->|"sync: termin trenera"| TS
+        BS -->|"sync: zajęcia i karnet"| CS & MS
+        TS -->|"session.booked"| RB
+        BS -->|"booking.created"| RB
+        RB -->|"membership.session-events"| MS
+        RB -->|"class.booking-events"| CS
+        MS & TS & CS & BS --> RD
+    end
+    MS --- V1[("membership_data")]
+    TS --- V2[("trainer_data")]
+    CS --- V3[("class_data")]
+    BS --- V4[("booking_data")]
+    RB --- V5[("rabbitmq_data")]
+```
+
+### Instrukcja zbudowania, uruchomienia i zatrzymania systemu
+
+Wymagany tylko Docker Desktop (JDK, Maven i Python na hoście nie są potrzebne do uruchomienia; Python 3.12+ tylko do testów). Przed startem zatrzymać środowisko z `start.ps1` (porty `8080`, `8761`, `15672` muszą być wolne). `start.ps1` zostaje jako sposób uruchomienia bez kontenerów (LAB1–LAB5).
+
+```powershell
+docker compose up --build -d          # budowa obrazów i start całego systemu (pierwszy raz ok. 5-10 min - Maven)
+docker compose ps                     # stan: eureka, redis, rabbitmq "(healthy)", reszta "Up"
+docker compose logs --tail=30 class-service    # logi jednej usługi (-f = na bieżąco)
+# po ok. 40 s (rejestracja w Eurece i odświeżenie rejestru bramki):
+curl.exe -i http://127.0.0.1:8080/health
+curl.exe -i http://127.0.0.1:8080/api/classes/C-001
+
+# testy jednostkowe (w katalogu każdej usługi, bez kontenerów - fałszywe Redis/Eureka/RabbitMQ):
+.\.venv\Scripts\python.exe -m pytest -q
+# testy integracyjne (katalog główny, system w kontenerach uruchomiony):
+.\.venv\Scripts\python.exe -m pytest tests\integration -q
+
+docker compose restart class-service  # restart pojedynczej usługi
+docker compose down                   # zatrzymanie, dane zostają na wolumenach
+docker compose down -v                # zatrzymanie i usunięcie wolumenów (czyste bazy przy następnym starcie)
+```
+
+### Wyniki weryfikacji i eksperymentów kontenerowych
+
+Pełny system uruchomiony od czystych wolumenów: `docker compose down -v`, `docker compose up --build -d` (19.12.2026). Wszystkie żądania z hosta przez bramkę `127.0.0.1:8080` — każda odpowiedź ma nagłówek `X-Gateway: lab4`.
+
+| Scenariusz weryfikacyjny | Wykonane działanie | Oczekiwany rezultat | Rzeczywisty wynik i obserwacja | Wniosek techniczny |
+|---|---|---|---|---|
+| Start całego środowiska z `compose.yaml` | `docker compose up --build -d` i sprawdzenie `docker compose ps` oraz panelu Eureki | Wszystkie kontenery działają, usługi mają status `UP` pod nazwami kontenerowymi | `docker compose ps`: 8 kontenerów — `fc-eureka`, `fc-redis`, `fc-rabbitmq` `Up (healthy)`; `fc-membership-service`, `fc-trainer-service`, `fc-class-service`, `fc-booking-service`, `fc-api-gateway` `Up`; na hoście tylko `127.0.0.1:8080`, `127.0.0.1:8761`, `127.0.0.1:15672`. Eureka (`/eureka/apps`, panel): `MEMBERSHIP-SERVICE` (`membership-service:8101`), `TRAINER-SERVICE` (`trainer-service:8102`), `CLASS-SERVICE` (`class-service:8103`), `BOOKING-SERVICE` (`booking-service:8104`) — wszystkie `UP (1)`. Panel RabbitMQ: węzeł `rabbit@rabbitmq`, kolejki `class.booking-events` i `membership.session-events` (durable) zaraz po starcie | `depends_on` z `service_healthy` uruchamia usługi dopiero po gotowości infrastruktury, więc kolejki są wiązane przy starcie; usługi rejestrują się nazwami z sieci Compose (`INSTANCE_HOST`) |
+| Izolacja sieciowa usług za bramką | Próba wywołania usługi przez `:8080/api/...` oraz próba bezpośredniego połączenia z nieopublikowanym portem usługi z hosta | Dostęp przez bramkę działa (`200`), port wewnętrzny usługi jest niedostępny z hosta | `curl.exe -i http://127.0.0.1:8080/api/classes/C-001` → `200 OK`, `X-Gateway: lab4`, `X-Cache: MISS`, `bookings_count: 0` (świeża baza z kolumną z LAB5); `curl.exe -i http://127.0.0.1:8103/classes/C-001` → `curl: (7) Failed to connect to 127.0.0.1:8103`; analogicznie `GET /api/memberships/M-001` → `200`, `X-Cache: MISS`, a `http://127.0.0.1:8101/memberships/M-001` → `Failed to connect to 127.0.0.1:8101` | `expose` udostępnia port tylko w sieci Compose; jedynym wejściem do API jest bramka |
+| Pełny przepływ synchroniczny i cache (LAB1–LAB4) | Zapis i odczyt przez bramkę (`X-Gateway: lab4`, `X-Cache: MISS/HIT`, wywołanie usługa–usługa z LAB3) | Poprawne odpowiedzi HTTP i działanie cache w kontenerze Redis | nowy karnet `M-003` (`POST /api/memberships`); `GET /api/memberships/M-003` → `200 MISS`, ponownie → `200 HIT` (Redis w kontenerze `redis`); `POST /api/trainers/T-001/availability` → `201 A-003` (29.12 08:00–12:00); `POST /api/classes` → `201 C-003` „Docker LAB6” (Class zarezerwował termin u Trainer przez Eurekę — kontener → kontener, LAB3); `POST /api/bookings` (`C-003`, `M-003`) → `201 B-005` `confirmed`, `X-Event-Id: evt-002350c4ed90` (Booking sprawdził Class i Membership); ponownie → `409 Member already has an active booking for this class`; `class_id: X-1` → `422 string_pattern_mismatch` | wszystkie mechanizmy LAB1–LAB4 (walidacja, reguły 409, cache-aside, Eureka + `lb://`, wywołania usługa–usługa) działają w kontenerach bez zmian w kodzie — zmieniły się tylko adresy w zmiennych środowiskowych |
+| Pełny przepływ asynchroniczny (LAB5) | Publikacja zdarzenia przez bramkę i odbieranie i przetwarzanie z kontenera RabbitMQ | Zdarzenie przetworzone idempotentnie, stan zaktualizowany, cache unieważniony | po rezerwacji `B-005`: kolejka `class.booking-events` `Ready: 1`; `GET /api/classes/C-003` → `HIT`, `bookings_count: 0` (spójność ostateczna); `POST /api/classes/consume-events` → `200`, `consumed_messages: 1`, `unique_events_processed: 1`; kolejka `Ready: 0`; `GET` → `MISS`, `bookings_count: 1`, ponownie → `HIT` | zdarzenie przeszło Booking → kontener `rabbitmq` (`amqp://…@rabbitmq:5672`) → Class; ACK po zapisie, `event_id` zapisany w `processed_events` (idempotencja), klucz zajęć usunięty z Redis |
+| Trwałość danych na wolumenie po odtworzeniu kontenera | Zapis danych, wykonanie `docker compose down` i ponowne `docker compose up -d`, odczyt danych przez bramkę | Rekord zapisany w SQLite na nazwanym wolumenie przetrwał usunięcie i odtworzenie kontenera | `docker compose down` (kontenery usunięte), `docker volume ls` → `fitness-club_membership_data`, `fitness-club_trainer_data`, `fitness-club_class_data`, `fitness-club_booking_data`, `fitness-club_rabbitmq_data`; `docker compose up -d`; po ok. 60 s: `GET /api/bookings` → 5 rezerwacji (tyle samo co przed `down`), `GET /api/classes/C-003` → `200`, `bookings_count: 1`, `X-Cache: MISS`; `GET /api/memberships/M-003` → `200`, `X-Cache: MISS` | dane SQLite leżą na nazwanych wolumenach i przetrwały usunięcie kontenerów; pierwszy odczyt to `MISS`, bo Redis nie ma wolumenu i po odtworzeniu jego cache jest pusty (cache jest tylko kopią, źródłem prawdy jest baza) |
+| Restart pojedynczego kontenera usługi | `docker compose restart <usluga>` i obserwacja logów oraz powrotu komunikacji przez bramkę | Kontener uruchamia się ponownie, odnawia rejestrację i przywraca obsługę tras | `docker compose restart class-service`; `docker compose logs --tail=15 class-service` → `Application startup complete`, `Uvicorn running on http://0.0.0.0:8103`; po ok. 30 s `GET /api/classes/C-003` → `200`, `bookings_count: 1`, `X-Cache: MISS`; `docker compose ps`: `fc-class-service` `Up 3 minutes`, pozostałe kontenery `Up 5–6 minutes` (nie były restartowane) | kontener wraca sam, ponownie rejestruje się w Eurece, a bramka po odświeżeniu rejestru znów kieruje do niego ruch; pozostałe usługi działają bez przerwy, dane zostają na wolumenie |
+
+- **Testy automatyczne:** jednostkowe bez zmian (bez kontenerów, z fałszywymi Redis/Eureka/RabbitMQ): Membership `33 passed`, Trainer `67 passed`, Class `48 passed`, Booking `52 passed`. Integracyjne z hosta na systemie w kontenerach: `pytest tests\integration -q` → **`24 passed`** (LAB4 + LAB5, obie pary usług przez bramkę `:8080`).
+
+![Panel Eureki — 4 usługi UP pod nazwami kontenerów](docs/img/eureka-up.png)
+
+![Panel RabbitMQ — kolejki obu konsumentów, węzeł rabbit@rabbitmq](docs/img/rabbitmq-queues.png)
+
+![docker compose ps i wynik testów integracyjnych](docs/img/docker-ps-pytest.png)
+
+### Wykorzystana dokumentacja techniczna (EK_03) i użycie AI
+
+| Źródło oficjalnej dokumentacji i wersja | Rozwiązywany problem | Zastosowana dyrektywa w `Dockerfile` / `compose.yaml` | Sposób weryfikacji działania |
+|---|---|---|---|
+| [Docker — Multi-stage builds](https://docs.docker.com/build/building/multi-stage/) (Docker Engine / BuildKit, Docker Desktop) | obraz Eureki i bramki nie powinien zawierać Mavena i kodu źródłowego | `FROM maven:3.9.9-eclipse-temurin-21 AS build` … `FROM eclipse-temurin:21-jre-alpine` + `COPY --from=build .../target/*.jar` | obrazy uruchamiają się (`fc-eureka` `healthy`, bramka odpowiada `200`); w obrazie końcowym tylko JRE i JAR |
+| [Docker Compose — Control startup order](https://docs.docker.com/compose/how-tos/startup-order/) i [Compose file — `healthcheck`](https://docs.docker.com/reference/compose-file/services/#healthcheck) (Compose Specification) | usługi startowały, zanim RabbitMQ przyjmował połączenia, i nie wiązały kolejek | `healthcheck` dla `eureka`, `redis`, `rabbitmq` (`check_port_connectivity`), `depends_on: condition: service_healthy` | `docker compose ps` → `(healthy)`; w logach usług brak `RabbitMQ unavailable at startup`; kolejki `class.booking-events` i `membership.session-events` widoczne w panelu od razu po starcie |
+| [Docker — Persisting container data (volumes)](https://docs.docker.com/get-started/docker-concepts/running-containers/persisting-container-data/) | dane SQLite ginęły razem z kontenerem | `volumes: class_data:/data` + `DATABASE_URL=sqlite:////data/class.db`, sekcja `volumes:` na poziomie pliku | scenariusz „Trwałość danych”: rekord po `down` / `up -d` nadal dostępny |
+| [Docker Compose — Networking](https://docs.docker.com/compose/how-tos/networking/) | jak usługi znajdują Eurekę, Redis i RabbitMQ oraz pod jakim adresem rejestrują się w Eurece | `EUREKA_SERVER_URL=http://eureka:8761`, `REDIS_URL=redis://redis:6379/0`, `INSTANCE_HOST=class-service`, `expose` zamiast `ports` | panel Eureki: `class-service:8103`; bramka trasuje `lb://CLASS-SERVICE` (`200`), port `8103` z hosta niedostępny |
+
+- **AI:** Claude (Anthropic) — fragmenty plików `Dockerfile`, `.dockerignore` i `compose.yaml` oraz opisu w README. Konfiguracja przejrzana, uruchomiona i zweryfikowana przez autorów (`docker compose ps`, panel Eureki, wywołania przez bramkę, testy, scenariusze opisane wyżej); poprawka healthchecku RabbitMQ wynika z obserwacji logów przy pierwszym uruchomieniu.
+
+### Podsumowanie architektury projektu semestralnego (LAB1–LAB6)
+
+- **Mikrousługi na osobę:**
+  - Julia — **Class Service** (obiekt domenowy: zajęcia grupowe `GroupClass`, baza `class.db`, właściciel terminów, limitu miejsc i licznika zapisów) i **Booking Service** (rezerwacja `Booking`, baza `booking.db`, właściciel zapisów i listy oczekujących).
+  - Dominik — **Membership Service** (karnet `Membership`, baza `app.db`, właściciel ważności i typu karnetu oraz licznika treningów) i **Trainer Service** (trener, blok dostępności, trening personalny, baza `trainer.db`, właściciel kalendarza trenera).
+- **Spójność i luźne sprzężenie:** każda usługa odpowiada za jeden obszar domeny (*bounded context*) i jest jedynym właścicielem swoich danych — nikt nie czyta cudzej bazy, dane innej usługi są pobierane przez jej API (sync) albo docierają zdarzeniem (async). Usługi mają własne modele Pydantic zamiast wspólnej biblioteki modeli — powielenie kilku pól jest celowe, bo wspólny model wiązałby wdrożenia usług (świadome odejście od DRY między usługami). Ograniczamy łańcuchy wywołań synchronicznych do tych, od których zależy decyzja (np. czy karnet jest aktywny), a skutki uboczne idą zdarzeniami — to chroni przed *rozproszonym monolitem*, w którym awaria jednej usługi blokuje wszystkie.
+- **Komunikacja synchroniczna:** klient → API Gateway (`lb://` z rejestru Eureki, `StripPrefix`, `X-Gateway`) → usługa; usługa → usługa przez Eurekę (`do_service`) dla walidacji: Trainer → Membership, Class → Trainer (z kompensacją `DELETE` — krok orkiestrowany), Booking → Class i Membership. **Asynchroniczna:** RabbitMQ, wymiennik `topic` `pawoom.events`, zdarzenia `PersonalSessionBooked` (Trainer → Membership) i `BookingCreated` (Booking → Class), konsumenci idempotentni po `event_id` — Saga w wariancie **choreografii** (producent nie zna konsumentów).
+- **Ewolucja kontraktu, Strangler Fig, CI/CD i Kubernetes:**
+  - **Wersjonowanie API:** zmiany wstecznie zgodne (nowe pola opcjonalne, *tolerant reader* po stronie konsumentów — konsumenci zdarzeń już ignorują nieznane pola); zmiana łamiąca → nowa wersja ścieżki (`/api/v2/...`) jako osobna trasa w bramce, stara działa do wygaszenia. W zdarzeniach — nowe pola dodawane, nazwy nie zmieniane; ewentualnie nowy `event_type` / klucz routingu.
+  - **Strangler Fig:** bramka jest jedynym wejściem, więc fragment funkcji można przenieść do nowej usługi, zmieniając tylko trasę w `application.yml` (np. `/api/classes/*/waitlist` już dziś trafia do Booking, a nie do Class) — klient nie widzi zmiany.
+  - **CI/CD:** przy każdym PR — testy jednostkowe każdej usługi (bez infrastruktury, fałszywe Redis/Eureka/RabbitMQ), budowa obrazów (`docker compose build`), start systemu i `pytest tests/integration`; po merge — obrazy tagowane wersją/commitem i wypychane do rejestru (np. GHCR).
+  - **Kubernetes:** każda usługa jako `Deployment` + `Service` (nazwa DNS jak w Compose), bramka jako `Ingress`/`LoadBalancer`, bazy na `PersistentVolumeClaim` (dla wielu replik SQLite trzeba by zamienić na serwer bazy), konfiguracja w `ConfigMap`/`Secret` zamiast `environment`, `readinessProbe`/`livenessProbe` na `/health` w miejsce healthchecków Compose; odkrywanie usług może przejąć DNS Kubernetesa zamiast Eureki.
