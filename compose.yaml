@@ -154,6 +154,18 @@ services:
       booking-service:
         condition: service_started
 
+  # ---------- panel demonstracyjny (UI) ----------
+  ui:
+    build:
+      context: ./ui
+    container_name: fc-ui
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8081:80"
+    depends_on:
+      api-gateway:
+        condition: service_started
+
 volumes:
   rabbitmq_data:
   membership_data:
