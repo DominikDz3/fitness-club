@@ -1,0 +1,467 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fitness Club — panel</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #fff; --text: #1d2330; --muted: #667085; --line: #e3e6eb;
+    --accent: #2f6fde; --ok: #1f9d55; --warn: #c77700; --err: #d23b3b;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
+  header { padding: 14px 20px; background: var(--card); border-bottom: 1px solid var(--line); display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
+  header h1 { font-size: 18px; margin: 0; }
+  header small { color: var(--muted); }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: 16px; padding: 16px 20px; }
+  @media (max-width: 1100px) { .layout { grid-template-columns: 1fr; } }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 14px; margin-bottom: 16px; }
+  .card h2 { font-size: 15px; margin: 0 0 10px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .card h3 { font-size: 13px; margin: 14px 0 6px; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
+  .status { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; }
+  .tile { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
+  .tile b { display: block; font-size: 12px; }
+  .tile span { font-size: 12px; color: var(--muted); }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--muted); }
+  .dot.up { background: var(--ok); } .dot.down { background: var(--err); }
+  nav { display: flex; gap: 4px; margin-bottom: 12px; flex-wrap: wrap; }
+  nav button { border: 1px solid var(--line); background: var(--card); padding: 7px 12px; border-radius: 6px; cursor: pointer; font: inherit; }
+  nav button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; }
+  td.actions { white-space: nowrap; text-align: right; }
+  .tablewrap { overflow-x: auto; }
+  form { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
+  label { display: flex; flex-direction: column; font-size: 12px; color: var(--muted); gap: 2px; }
+  input, select { font: inherit; padding: 5px 7px; border: 1px solid var(--line); border-radius: 5px; min-width: 0; background: #fff; color: var(--text); }
+  input[type=number] { width: 80px; }
+  button.btn { font: inherit; font-size: 13px; padding: 5px 10px; border-radius: 5px; border: 1px solid var(--accent); background: var(--accent); color: #fff; cursor: pointer; }
+  button.btn.sec { background: #fff; color: var(--accent); }
+  button.btn.small { padding: 2px 7px; font-size: 12px; }
+  .pill { display: inline-block; padding: 1px 7px; border-radius: 10px; font-size: 11px; background: #eef1f5; }
+  .pill.active, .pill.confirmed, .pill.scheduled, .pill.UP { background: #e3f5ea; color: #13703b; }
+  .pill.suspended, .pill.waitlisted { background: #fff3dc; color: #8a5300; }
+  .pill.expired, .pill.cancelled, .pill.inactive, .pill.DOWN { background: #fde8e8; color: #a32020; }
+  .pill.attended, .pill.finished { background: #e8eefc; color: #2449a8; }
+  .hint { color: var(--muted); font-size: 12px; margin: 4px 0 0; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 800px) { .grid2 { grid-template-columns: 1fr; } }
+  .log { max-height: calc(100vh - 140px); overflow-y: auto; font: 12px/1.4 ui-monospace, Consolas, monospace; }
+  .entry { border-bottom: 1px solid var(--line); padding: 6px 0; cursor: pointer; }
+  .entry .line { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; }
+  .code { font-weight: 700; } .code.s2 { color: var(--ok); } .code.s4 { color: var(--warn); } .code.s5, .code.s0 { color: var(--err); }
+  .hdr { font-size: 11px; padding: 0 5px; border-radius: 4px; background: #eef1f5; }
+  .hdr.gw { background: #e8eefc; color: #2449a8; } .hdr.cache { background: #e3f5ea; color: #13703b; } .hdr.evt { background: #f3e8fc; color: #6b2aa8; }
+  .body { display: none; white-space: pre-wrap; word-break: break-all; color: var(--muted); margin-top: 4px; }
+  .entry.open .body { display: block; }
+  .toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--text); color: #fff; padding: 8px 14px; border-radius: 6px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 90vw; }
+  .toast.show { opacity: .95; }
+  .links a { color: var(--accent); margin-right: 12px; font-size: 13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Fitness Club — panel demonstracyjny</h1>
+  <small>Każde żądanie domenowe idzie przez API Gateway: <code>/api/...</code> → <code>api-gateway:8080</code></small>
+  <span class="links"><a href="http://127.0.0.1:8761/" target="_blank">Eureka</a><a href="http://127.0.0.1:15672/" target="_blank">RabbitMQ</a></span>
+</header>
+
+<div class="layout">
+<main>
+  <section class="card">
+    <h2>Stan systemu <span class="hint" id="status-time"></span></h2>
+    <div class="status" id="status"></div>
+    <p class="hint">Instancje z rejestru Eureka, <code>/health</code> bramki i kolejki RabbitMQ. Odświeżane co 5 s.</p>
+  </section>
+
+  <nav id="tabs">
+    <button data-tab="memberships" class="active">Karnety</button>
+    <button data-tab="trainers">Trenerzy i treningi</button>
+    <button data-tab="classes">Zajęcia</button>
+    <button data-tab="bookings">Zapisy</button>
+  </nav>
+
+  <!-- KARNETY (Membership Service) -->
+  <section class="card tab" id="tab-memberships">
+    <h2>Karnety <span><button class="btn sec small" onclick="consume('memberships')">Przetwórz zdarzenia z kolejki</button></span></h2>
+    <div class="tablewrap"><table>
+      <thead><tr><th>ID</th><th>Członek</th><th>Typ</th><th>Ważny</th><th>Status</th><th>Pauza do</th><th>Treningi PT</th><th></th></tr></thead>
+      <tbody id="memberships"></tbody>
+    </table></div>
+    <h3>Nowy karnet</h3>
+    <form onsubmit="return createMembership(event)">
+      <label>Członek <input name="member_id" placeholder="U-300" required></label>
+      <label>Typ <select name="type"><option>open</option><option>morning</option><option>gym_only</option></select></label>
+      <label>Od <input type="date" name="valid_from" required></label>
+      <label>Do <input type="date" name="valid_to" required></label>
+      <button class="btn">Utwórz</button>
+    </form>
+    <p class="hint">Reguły: jeden aktualny karnet na członka (409), <code>valid_to</code> po <code>valid_from</code> (422), pauza 1–30 dni przesuwa ważność. „Odczyt” pokazuje <code>X-Cache</code> (MISS → HIT).</p>
+  </section>
+
+  <!-- TRENERZY (Trainer Service) -->
+  <section class="card tab" id="tab-trainers" hidden>
+    <h2>Trenerzy</h2>
+    <div class="tablewrap"><table>
+      <thead><tr><th>ID</th><th>Imię i nazwisko</th><th>Specjalizacja</th><th>Status</th><th></th></tr></thead>
+      <tbody id="trainers"></tbody>
+    </table></div>
+    <div class="grid2">
+      <div>
+        <h3>Kalendarz trenera <select id="trainer-pick" onchange="loadTrainerDetails()"></select></h3>
+        <div class="tablewrap"><table>
+          <thead><tr><th>Rodzaj</th><th>ID</th><th>Od</th><th>Do</th></tr></thead>
+          <tbody id="schedule"></tbody>
+        </table></div>
+        <h3>Bloki dostępności</h3>
+        <div class="tablewrap"><table>
+          <thead><tr><th>ID</th><th>Od</th><th>Do</th></tr></thead>
+          <tbody id="availability"></tbody>
+        </table></div>
+        <form onsubmit="return addAvailability(event)" style="margin-top:8px">
+          <label>Od <input type="datetime-local" name="starts_at" required></label>
+          <label>Do <input type="datetime-local" name="ends_at" required></label>
+          <button class="btn">Dodaj blok</button>
+        </form>
+      </div>
+      <div>
+        <h3>Umów trening personalny</h3>
+        <form onsubmit="return bookSession(event)">
+          <label>Trener <select name="trainer_id" class="trainer-select"></select></label>
+          <label>Karnet <select name="membership_id" class="membership-select"></select></label>
+          <label>Od <input type="datetime-local" name="starts_at" required></label>
+          <label>Do <input type="datetime-local" name="ends_at" required></label>
+          <button class="btn">Umów</button>
+        </form>
+        <p class="hint">Trainer sprawdza karnet w Membership przez Eurekę (LAB3), po zapisie publikuje <code>PersonalSessionBooked</code> do RabbitMQ (LAB5, nagłówek <code>X-Event-Id</code>). Karnet zobaczy trening po „Przetwórz zdarzenia” w zakładce Karnety.</p>
+      </div>
+    </div>
+    <h3>Treningi personalne</h3>
+    <div class="tablewrap"><table>
+      <thead><tr><th>ID</th><th>Trener</th><th>Karnet</th><th>Od</th><th>Do</th><th>Status</th><th></th></tr></thead>
+      <tbody id="sessions"></tbody>
+    </table></div>
+  </section>
+
+  <!-- ZAJĘCIA (Class Service) -->
+  <section class="card tab" id="tab-classes" hidden>
+    <h2>Zajęcia grupowe <span><button class="btn sec small" onclick="consume('classes')">Przetwórz zdarzenia z kolejki</button></span></h2>
+    <div class="tablewrap"><table>
+      <thead><tr><th>ID</th><th>Nazwa</th><th>Trener</th><th>Od</th><th>Do</th><th>Limit</th><th>Zapisanych</th><th>Status</th><th></th></tr></thead>
+      <tbody id="classes"></tbody>
+    </table></div>
+    <h3>Nowe zajęcia</h3>
+    <form onsubmit="return createClass(event)">
+      <label>Nazwa <input name="name" value="Zumba" required></label>
+      <label>Trener <select name="trainer_id" class="trainer-select"></select></label>
+      <label>Od <input type="datetime-local" name="starts_at" required></label>
+      <label>Do <input type="datetime-local" name="ends_at" required></label>
+      <label>Limit <input type="number" name="capacity" value="2" min="1" max="50"></label>
+      <button class="btn">Utwórz</button>
+    </form>
+    <p class="hint">Class rezerwuje termin w kalendarzu trenera (Trainer, LAB3). Trener musi mieć blok dostępności w tym czasie, inaczej 409. Odwołanie zajęć zwalnia termin.</p>
+    <h3>Lista rezerwowa <select id="waitlist-pick" onchange="loadWaitlist()"></select></h3>
+    <div class="tablewrap"><table>
+      <thead><tr><th>Kolejność</th><th>Zapis</th><th>Karnet</th><th>Zapisany</th></tr></thead>
+      <tbody id="waitlist"></tbody>
+    </table></div>
+  </section>
+
+  <!-- ZAPISY (Booking Service) -->
+  <section class="card tab" id="tab-bookings" hidden>
+    <h2>Zapisy na zajęcia</h2>
+    <div class="tablewrap"><table>
+      <thead><tr><th>ID</th><th>Zajęcia</th><th>Karnet</th><th>Status</th><th>Zapisany</th><th></th></tr></thead>
+      <tbody id="bookings"></tbody>
+    </table></div>
+    <h3>Zapisz na zajęcia</h3>
+    <form onsubmit="return createBooking(event)">
+      <label>Zajęcia <select name="class_id" class="class-select"></select></label>
+      <label>Karnet <select name="membership_id" class="membership-select"></select></label>
+      <button class="btn">Zapisz</button>
+    </form>
+    <p class="hint">Booking sprawdza zajęcia (Class) i karnet (Membership) przez Eurekę: wolne miejsce → <code>confirmed</code>, brak → <code>waitlisted</code>. Rezygnacja awansuje pierwszą osobę z listy rezerwowej.</p>
+  </section>
+</main>
+
+<aside>
+  <section class="card">
+    <h2>Log żądań <button class="btn sec small" onclick="document.getElementById('log').innerHTML=''">Wyczyść</button></h2>
+    <p class="hint" style="margin:0 0 6px">Kliknij wpis, żeby zobaczyć odpowiedź. <span class="hdr gw">X-Gateway</span> = przeszło przez trasę bramki, <span class="hdr cache">X-Cache</span> = cache Redis, <span class="hdr evt">X-Event-Id</span> = zdarzenie w RabbitMQ.</p>
+    <div class="log" id="log"></div>
+  </section>
+</aside>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = (sel) => document.querySelector(sel);
+const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const fmt = (dt) => dt ? String(dt).replace("T", " ").slice(0, 16) : "";
+const pill = (v) => `<span class="pill ${esc(v)}">${esc(v)}</span>`;
+let state = {memberships: [], trainers: [], classes: []};
+
+function toast(text) {
+  const t = $("#toast"); t.textContent = text; t.classList.add("show");
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => t.classList.remove("show"), 3500);
+}
+
+// Każde żądanie przez bramkę + wpis w logu z nagłówkami, które pokazują drogę żądania
+async function api(method, path, body, quiet) {
+  const options = {method, headers: {}};
+  if (body !== undefined) { options.headers["Content-Type"] = "application/json"; options.body = JSON.stringify(body); }
+  let status = 0, text = "", headers = new Headers();
+  try {
+    const r = await fetch(path, options);
+    status = r.status; headers = r.headers; text = await r.text();
+  } catch (e) { text = String(e); }
+  let data = null; try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+  if (!quiet) logEntry(method, path, status, headers, text);
+  return {status, data, headers, ok: status >= 200 && status < 300};
+}
+
+function logEntry(method, path, status, headers, text) {
+  const gw = headers.get("x-gateway"), cache = headers.get("x-cache"), evt = headers.get("x-event-id");
+  const div = document.createElement("div");
+  div.className = "entry";
+  div.innerHTML = `<div class="line"><span>${new Date().toLocaleTimeString()}</span>
+    <span class="code s${String(status)[0]}">${status || "ERR"}</span><b>${esc(method)}</b><span>${esc(path)}</span>
+    ${gw ? `<span class="hdr gw">X-Gateway: ${esc(gw)}</span>` : `<span class="hdr">bez X-Gateway</span>`}
+    ${cache ? `<span class="hdr cache">X-Cache: ${esc(cache)}</span>` : ""}
+    ${evt ? `<span class="hdr evt">X-Event-Id: ${esc(evt)}</span>` : ""}</div>
+    <div class="body">${esc(text.slice(0, 2000))}</div>`;
+  div.onclick = () => div.classList.toggle("open");
+  $("#log").prepend(div);
+}
+
+function report(r, okText) {
+  if (r.ok) { toast(okText); return true; }
+  const d = r.data && r.data.detail;
+  const msg = Array.isArray(d) ? d.map((x) => x.msg).join("; ") : (d || (r.data && r.data.error) || "brak odpowiedzi");
+  toast(`${r.status || "błąd"}: ${msg}`);
+  return false;
+}
+
+const formData = (e) => Object.fromEntries(new FormData(e.target).entries());
+
+// ---------- stan systemu ----------
+async function loadStatus() {
+  const tiles = [];
+  const reg = await api("GET", "/registry", undefined, true);
+  const expected = ["MEMBERSHIP-SERVICE", "TRAINER-SERVICE", "CLASS-SERVICE", "BOOKING-SERVICE"];
+  const apps = (reg.data && reg.data.applications && reg.data.applications.application) || [];
+  const byName = {};
+  [].concat(apps).forEach((a) => byName[a.name] = [].concat(a.instance || []));
+  for (const name of expected) {
+    const inst = byName[name] || [];
+    const up = inst.filter((i) => i.status === "UP");
+    const where = inst.map((i) => `${i.hostName}:${i.port && i.port.$}`).join(", ");
+    tiles.push(`<div class="tile"><b><span class="dot ${up.length ? "up" : "down"}"></span>${name}</b>
+      <span>${reg.ok ? (inst.length ? `${up.length} UP · ${esc(where)}` : "brak w rejestrze") : "Eureka niedostępna"}</span></div>`);
+  }
+  const gw = await api("GET", "/gateway-health", undefined, true);
+  tiles.push(`<div class="tile"><b><span class="dot ${gw.ok ? "up" : "down"}"></span>API-GATEWAY</b><span>${gw.ok ? "health 200 · :8080" : "nie odpowiada"}</span></div>`);
+  const q = await api("GET", "/broker/queues", undefined, true);
+  const queues = Array.isArray(q.data) ? q.data : [];
+  for (const name of ["membership.session-events", "class.booking-events"]) {
+    const item = queues.find((x) => x.name === name);
+    tiles.push(`<div class="tile"><b><span class="dot ${item ? "up" : "down"}"></span>${name}</b>
+      <span>${q.ok ? (item ? `Ready ${item.messages_ready ?? 0} · Unacked ${item.messages_unacknowledged ?? 0}` : "brak kolejki") : "RabbitMQ niedostępny"}</span></div>`);
+  }
+  $("#status").innerHTML = tiles.join("");
+  $("#status-time").textContent = new Date().toLocaleTimeString();
+}
+
+// ---------- karnety ----------
+async function loadMemberships() {
+  const r = await api("GET", "/api/memberships", undefined, true);
+  state.memberships = Array.isArray(r.data) ? r.data : [];
+  $("#memberships").innerHTML = state.memberships.map((m) => `<tr>
+    <td>${esc(m.id)}</td><td>${esc(m.member_id)}</td><td>${esc(m.type)}</td>
+    <td>${esc(m.valid_from)} – ${esc(m.valid_to)}</td><td>${pill(m.status)}</td><td>${esc(m.suspended_until || "")}</td>
+    <td>${esc(m.sessions_booked ?? 0)}</td>
+    <td class="actions"><button class="btn sec small" onclick="readMembership('${esc(m.id)}')">Odczyt</button>
+      <input type="number" id="days-${esc(m.id)}" value="7" min="1" max="30" style="width:52px">
+      <button class="btn sec small" onclick="suspend('${esc(m.id)}')">Zawieś</button>
+      <button class="btn sec small" onclick="resume('${esc(m.id)}')">Wznów</button></td></tr>`).join("");
+  document.querySelectorAll(".membership-select").forEach((s) => fillSelect(s, state.memberships.map((m) => [m.id, `${m.id} (${m.status}, ${m.type})`])));
+}
+async function readMembership(id) {
+  const r = await api("GET", `/api/memberships/${id}`);
+  report(r, `${id}: ${r.data && r.data.status}, X-Cache: ${r.headers.get("x-cache")}`);
+}
+async function createMembership(e) {
+  e.preventDefault();
+  const r = await api("POST", "/api/memberships", formData(e));
+  if (report(r, `Utworzono karnet ${r.data && r.data.id}`)) loadMemberships();
+  return false;
+}
+async function suspend(id) {
+  const days = Number($(`#days-${id}`).value);
+  const r = await api("PATCH", `/api/memberships/${id}/suspend`, {days});
+  report(r, `${id} zawieszony do ${r.data && r.data.suspended_until}`); loadMemberships();
+}
+async function resume(id) {
+  const r = await api("PATCH", `/api/memberships/${id}/resume`);
+  report(r, `${id} wznowiony`); loadMemberships();
+}
+
+// ---------- trenerzy ----------
+async function loadTrainers() {
+  const r = await api("GET", "/api/trainers", undefined, true);
+  state.trainers = Array.isArray(r.data) ? r.data : [];
+  $("#trainers").innerHTML = state.trainers.map((t) => `<tr>
+    <td>${esc(t.id)}</td><td>${esc(t.name)}</td><td>${esc(t.specialization)}</td><td>${pill(t.status)}</td>
+    <td class="actions"><button class="btn sec small" onclick="setTrainerStatus('${esc(t.id)}', '${t.status === "active" ? "inactive" : "active"}')">
+      ${t.status === "active" ? "Dezaktywuj" : "Aktywuj"}</button></td></tr>`).join("");
+  const options = state.trainers.map((t) => [t.id, `${t.id} ${t.name}`]);
+  document.querySelectorAll(".trainer-select").forEach((s) => fillSelect(s, options));
+  fillSelect($("#trainer-pick"), options);
+  await loadTrainerDetails();
+  const s = await api("GET", "/api/sessions", undefined, true);
+  $("#sessions").innerHTML = (Array.isArray(s.data) ? s.data : []).map((x) => `<tr>
+    <td>${esc(x.id)}</td><td>${esc(x.trainer_id)}</td><td>${esc(x.membership_id)}</td><td>${fmt(x.starts_at)}</td><td>${fmt(x.ends_at)}</td>
+    <td>${pill(x.status)}</td><td class="actions">${x.status === "scheduled" ? `<button class="btn sec small" onclick="cancelSession('${esc(x.id)}')">Odwołaj</button>` : ""}</td></tr>`).join("");
+}
+async function loadTrainerDetails() {
+  const id = $("#trainer-pick").value;
+  if (!id) return;
+  const sch = await api("GET", `/api/trainers/${id}/schedule`, undefined, true);
+  $("#schedule").innerHTML = (Array.isArray(sch.data) ? sch.data : []).map((x) => `<tr>
+    <td>${x.kind === "class" ? "zajęcia" : "trening PT"}</td><td>${esc(x.id)}</td><td>${fmt(x.starts_at)}</td><td>${fmt(x.ends_at)}</td></tr>`).join("")
+    || `<tr><td colspan="4" class="hint">pusty kalendarz</td></tr>`;
+  const av = await api("GET", `/api/trainers/${id}/availability`, undefined, true);
+  $("#availability").innerHTML = (Array.isArray(av.data) ? av.data : []).map((b) => `<tr>
+    <td>${esc(b.id)}</td><td>${fmt(b.starts_at)}</td><td>${fmt(b.ends_at)}</td></tr>`).join("")
+    || `<tr><td colspan="3" class="hint">brak bloków</td></tr>`;
+}
+async function setTrainerStatus(id, status) {
+  const r = await api("PATCH", `/api/trainers/${id}/status`, {status});
+  report(r, `${id}: ${status}`); loadTrainers();
+}
+async function addAvailability(e) {
+  e.preventDefault();
+  const id = $("#trainer-pick").value;
+  const r = await api("POST", `/api/trainers/${id}/availability`, formData(e));
+  if (report(r, `Dodano blok ${r.data && r.data.id}`)) loadTrainerDetails();
+  return false;
+}
+async function bookSession(e) {
+  e.preventDefault();
+  const r = await api("POST", "/api/sessions", formData(e));
+  if (report(r, `Umówiono ${r.data && r.data.id}, zdarzenie ${r.headers.get("x-event-id")} w kolejce`)) { loadTrainers(); loadStatus(); }
+  return false;
+}
+async function cancelSession(id) {
+  const r = await api("PATCH", `/api/sessions/${id}/cancel`);
+  report(r, `${id} odwołany`); loadTrainers();
+}
+
+// ---------- zajęcia ----------
+async function loadClasses() {
+  const r = await api("GET", "/api/classes", undefined, true);
+  state.classes = Array.isArray(r.data) ? r.data : [];
+  $("#classes").innerHTML = state.classes.map((c) => `<tr>
+    <td>${esc(c.id)}</td><td>${esc(c.name)}</td><td>${esc(c.trainer_id)}</td><td>${fmt(c.starts_at)}</td><td>${fmt(c.ends_at)}</td>
+    <td>${esc(c.capacity)}</td><td>${esc(c.bookings_count ?? "")}</td><td>${pill(c.status)}</td>
+    <td class="actions"><button class="btn sec small" onclick="readClass('${esc(c.id)}')">Odczyt</button>
+    ${c.status === "scheduled" ? `<button class="btn sec small" onclick="classStatus('${esc(c.id)}','cancel')">Odwołaj</button>
+      <button class="btn sec small" onclick="classStatus('${esc(c.id)}','finish')">Zakończ</button>` : ""}</td></tr>`).join("");
+  const options = state.classes.map((c) => [c.id, `${c.id} ${c.name} (${c.status})`]);
+  document.querySelectorAll(".class-select").forEach((s) => fillSelect(s, options));
+  fillSelect($("#waitlist-pick"), options);
+  await loadWaitlist();
+}
+async function readClass(id) {
+  const r = await api("GET", `/api/classes/${id}`);
+  report(r, `${id}: ${r.data && r.data.status}, X-Cache: ${r.headers.get("x-cache")}`);
+}
+async function createClass(e) {
+  e.preventDefault();
+  const body = formData(e); body.capacity = Number(body.capacity);
+  const r = await api("POST", "/api/classes", body);
+  if (report(r, `Utworzono ${r.data && r.data.id}, termin trenera zarezerwowany`)) { loadClasses(); loadTrainers(); }
+  return false;
+}
+async function classStatus(id, action) {
+  const r = await api("PATCH", `/api/classes/${id}/${action}`);
+  report(r, `${id}: ${r.data && r.data.status}`); loadClasses(); loadTrainers();
+}
+async function loadWaitlist() {
+  const id = $("#waitlist-pick").value;
+  if (!id) { $("#waitlist").innerHTML = ""; return; }
+  const r = await api("GET", `/api/classes/${id}/waitlist`, undefined, true);
+  $("#waitlist").innerHTML = (Array.isArray(r.data) ? r.data : []).map((b, i) => `<tr>
+    <td>${i + 1}</td><td>${esc(b.id)}</td><td>${esc(b.membership_id)}</td><td>${fmt(b.created_at)}</td></tr>`).join("")
+    || `<tr><td colspan="4" class="hint">nikt nie czeka</td></tr>`;
+}
+
+// ---------- zapisy ----------
+async function loadBookings() {
+  const r = await api("GET", "/api/bookings", undefined, true);
+  $("#bookings").innerHTML = (Array.isArray(r.data) ? r.data : []).map((b) => `<tr>
+    <td>${esc(b.id)}</td><td>${esc(b.class_id)}</td><td>${esc(b.membership_id)}</td><td>${pill(b.status)}</td><td>${fmt(b.created_at)}</td>
+    <td class="actions"><button class="btn sec small" onclick="readBooking('${esc(b.id)}')">Odczyt</button>
+    ${["confirmed", "waitlisted"].includes(b.status) ? `<button class="btn sec small" onclick="bookingAction('${esc(b.id)}','cancel')">Rezygnacja</button>` : ""}
+    ${b.status === "confirmed" ? `<button class="btn sec small" onclick="bookingAction('${esc(b.id)}','attend')">Obecność</button>` : ""}</td></tr>`).join("");
+}
+async function readBooking(id) {
+  const r = await api("GET", `/api/bookings/${id}`);
+  report(r, `${id}: ${r.data && r.data.status}, X-Cache: ${r.headers.get("x-cache")}`);
+}
+async function createBooking(e) {
+  e.preventDefault();
+  const r = await api("POST", "/api/bookings", formData(e));
+  if (report(r, `Zapis ${r.data && r.data.id}: ${r.data && r.data.status}`)) { loadBookings(); loadStatus(); }
+  return false;
+}
+async function bookingAction(id, action) {
+  const r = await api("PATCH", `/api/bookings/${id}/${action}`);
+  report(r, `${id}: ${r.data && r.data.status}`); loadBookings(); loadClasses();
+}
+
+// ---------- zdarzenia (LAB5) ----------
+async function consume(service) {
+  const r = await api("POST", `/api/${service}/consume-events`);
+  report(r, `Pobrano ${r.data && r.data.consumed_messages} wiadomości, unikalnych zdarzeń: ${r.data && r.data.unique_events_processed}`);
+  loadStatus(); service === "memberships" ? loadMemberships() : loadClasses();
+}
+
+// ---------- pomocnicze ----------
+function fillSelect(select, options) {
+  const current = select.value;
+  select.innerHTML = options.map(([v, label]) => `<option value="${esc(v)}">${esc(label)}</option>`).join("");
+  if (options.some(([v]) => v === current)) select.value = current;
+}
+function defaults() {
+  const today = new Date(), pad = (n) => String(n).padStart(2, "0");
+  const day = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const tomorrow = new Date(today.getTime() + 86400000);
+  const year = new Date(today.getTime() + 365 * 86400000);
+  document.querySelector("[name=valid_from]").value = day(today);
+  document.querySelector("[name=valid_to]").value = day(year);
+  const set = (formSel, from, to) => {
+    const f = document.querySelector(formSel);
+    f.querySelector("[name=starts_at]").value = `${day(tomorrow)}T${from}`;
+    f.querySelector("[name=ends_at]").value = `${day(tomorrow)}T${to}`;
+  };
+  set("#tab-trainers .grid2 > div:first-child form", "08:00", "20:00");
+  set("#tab-trainers .grid2 > div:last-child form", "09:00", "10:00");
+  set("#tab-classes form", "17:00", "18:00");
+}
+const loaders = {memberships: loadMemberships, trainers: loadTrainers, classes: loadClasses, bookings: loadBookings};
+document.querySelectorAll("#tabs button").forEach((b) => b.onclick = () => {
+  document.querySelectorAll("#tabs button").forEach((x) => x.classList.toggle("active", x === b));
+  document.querySelectorAll(".tab").forEach((t) => t.hidden = t.id !== `tab-${b.dataset.tab}`);
+  loaders[b.dataset.tab]();
+});
+
+defaults();
+loadStatus(); loadMemberships(); loadTrainers(); loadClasses(); loadBookings();
+setInterval(loadStatus, 5000);
+</script>
+</body>
+</html>
